@@ -8,7 +8,7 @@ export default defineConfig({
   workers: 1,
   reporter: [["list"]],
   use: {
-    baseURL: "http://localhost:4000",
+    baseURL: "http://localhost:4100",
     trace: "on-first-retry",
     screenshot: "only-on-failure",
   },
@@ -16,14 +16,6 @@ export default defineConfig({
     {
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
-    },
-  ],
-  webServer: [
-    {
-      command: "pnpm run dev:hub",
-      url: "http://localhost:4000/api/status",
-      reuseExistingServer: true,
-      timeout: 60000,
     },
   ],
 });

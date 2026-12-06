@@ -26,6 +26,21 @@ const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 const isValidIndianMobile = (mobile) => /^[6-9]\d{9}$/.test(mobile);
 
+function isPastDateInput(dateStr) {
+  const raw = String(dateStr || "").trim().toLowerCase();
+  if (!raw) return false;
+  if (raw === "today" || raw === "tomorrow" || raw === "day after" || raw === "day after tomorrow") {
+    return false;
+  }
+  if (raw === "yesterday") return true;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return true;
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const targetStart = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+  return targetStart < todayStart;
+}
+
 // Platform switching
 tabBMS.addEventListener("click", () => setPlatform("bookmyshow"));
 tabRedBus.addEventListener("click", () => setPlatform("redbus"));
@@ -192,6 +207,7 @@ function buildParams() {
     if (!params.movieQuery) errors.push("Movie title is required.");
     if (!params.theater) errors.push("Preferred theater is required.");
     if (!params.date) errors.push("Show date is required.");
+    else if (isPastDateInput(params.date)) errors.push("Selected show date has already passed.");
 
     if (
       !Number.isInteger(params.ticketCount) ||
@@ -245,6 +261,7 @@ function buildParams() {
     }
 
     if (!params.travelDate) errors.push("Travel date is required.");
+    else if (isPastDateInput(params.travelDate)) errors.push("Selected travel date has already passed.");
     if (!params.passengerName) errors.push("Passenger name is required.");
 
     if (!Number.isInteger(params.age) || params.age < 1 || params.age > 120) {
@@ -284,7 +301,10 @@ async function triggerAutomation() {
     return;
   }
 
-  appendLog(`Submitting ${currentPlatform.toUpperCase()} automation request.`, "info");
+  appendLog(
+    `Submitting ${currentPlatform.toUpperCase()} automation request (time check ${new Date().toLocaleTimeString()}: past showtimes/departures will be skipped).`,
+    "info",
+  );
 
   try {
     // Avoid duplicate requests while waiting for the server response.

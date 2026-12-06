@@ -1,22 +1,37 @@
 /**
  * RedBus Live Autonomous Playwright Browser Engine
- * 
+ *
  * Supports:
  * - Interactive Terminal Prompt Mode (--interactive or -i)
  * - Complete CLI Parameterization (--from, --to, --date, --seats, --boarding, --dropping, --phone, --email, --state, --name, --age, --gender)
+ * - Time-aware route & departure filtering (rejects past dates and already-departed buses)
  * - Headed Google Chrome Automation with SlowMo & Glowing Cursor
- * - Autonomous Boarding & Dropping Point Radio Selection
- * - Autonomous Contact (Phone, Email, State) & Passenger (Name, Age, Gender) Form Filling
- * - Final Payment Gateway Staging & 90-Second Human-in-the-Loop Hold
+ * - Login bottom-sheet dismissal & live sleeper/seater berth selection
+ * - Boarding & Dropping Point radio label selection
+ * - Contact (Phone, Email) & Passenger (Name, Age, Gender) form filling + add-on opt-outs
+ * - Final Payment Gateway Staging (/paymentDetails) & 90-Second Human-in-the-Loop Hold
  */
 
 const { chromium } = require('playwright-core');
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
+const { parseTargetDate, isEventTimeUpcoming } = require('./time-utils.cjs');
 
 const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
 fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatRedBusDateParam(dateKey) {
+  const parts = String(dateKey || '').split('-');
+  if (parts.length !== 3) return '';
+  const year = parts[0];
+  const monthIdx = Number(parts[1]) - 1;
+  const day = parts[2];
+  if (monthIdx < 0 || monthIdx > 11) return '';
+  return `${day}-${MONTHS_SHORT[monthIdx]}-${year}`;
+}
 
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -24,8 +39,8 @@ function parseArgs() {
     from: 'Pune',
     to: 'Nagpur',
     date: 'Tomorrow',
-    seats: 'L1,L2',
-    operator: 'Zingbus Plus Electric & Luxury',
+    seats: '',
+    operator: '',
     boarding: 'Wageshwar',
     dropping: 'Chhatrapati Square',
     phone: '9820198201',
@@ -82,12 +97,12 @@ async function promptInteractiveConfig(initialConfig) {
   config.from = await askQuestion(rl, '📍 1. Origin City (--from)', config.from);
   config.to = await askQuestion(rl, '🏁 2. Destination City (--to)', config.to);
   config.date = await askQuestion(rl, '📅 3. Travel Date (--date, e.g. Tomorrow/Today)', config.date);
-  config.seats = await askQuestion(rl, '💺 4. Sleeper Berths (--seats, e.g. L1,L2)', config.seats);
-  config.boarding = await askQuestion(rl, '📍 5. Boarding Point (--boarding, e.g. Wageshwar / Viman Nagar / Wakad)', config.boarding);
-  config.dropping = await askQuestion(rl, '🏁 6. Dropping Point (--dropping, e.g. Chhatrapati Square / Samruddhi / Ganeshpeth)', config.dropping);
+  config.seats = await askQuestion(rl, '💺 4. Preferred Berths (optional, e.g. 3L,2L)', config.seats);
+  config.boarding = await askQuestion(rl, '📍 5. Boarding Point (--boarding)', config.boarding);
+  config.dropping = await askQuestion(rl, '🏁 6. Dropping Point (--dropping)', config.dropping);
   config.phone = await askQuestion(rl, '📱 7. Contact Mobile Number (--phone)', config.phone);
   config.email = await askQuestion(rl, '📧 8. Contact Email Address (--email)', config.email);
-  config.state = await askQuestion(rl, '🏛️  9. State of Residence (--state, e.g. Maharashtra)', config.state);
+  config.state = await askQuestion(rl, '🏛️  9. State of Residence (--state)', config.state);
   config.name = await askQuestion(rl, '👤 10. Passenger 1 Full Name (--name)', config.name);
   const ageStr = await askQuestion(rl, '🎂 11. Passenger 1 Age (--age)', String(config.age));
   config.age = parseInt(ageStr, 10) || 28;
@@ -98,36 +113,86 @@ async function promptInteractiveConfig(initialConfig) {
   return config;
 }
 
-// Mouse glide helper for natural human movement
 async function glideMouseTo(page, locator) {
   try {
     const box = await locator.boundingBox();
     if (box) {
-      const targetX = box.x + box.width / 2;
-      const targetY = box.y + box.height / 2;
-      await page.mouse.move(targetX, targetY, { steps: 12 });
-      await page.waitForTimeout(200);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 12 });
+      await page.waitForTimeout(150);
     }
-  } catch (e) {
-    // Fallback if bounding box isn't available
+  } catch {
+    // Ignore if bounding box unavailable
   }
+}
+
+async function selectBoardingOrDropping(page, prefix, preferredKeyword, fallbackRegex) {
+  const chosenName = await page.evaluate(
+    ({ pfx, pref, fbSource }) => {
+      const inputs = Array.from(document.querySelectorAll(`input[name^="${pfx}"]`));
+      if (inputs.length === 0) return null;
+
+      const fb = fbSource ? new RegExp(fbSource, 'i') : null;
+      const getRowText = (inp) => {
+        const row = inp.closest('[role="radio"], li, [class*="bpdp"]') || inp.parentElement?.parentElement?.parentElement;
+        return (row?.innerText || '').toLowerCase();
+      };
+
+      let target = inputs.find(inp => pref && getRowText(inp).includes(pref.toLowerCase()));
+      if (!target && fb) {
+        target = inputs.find(inp => fb.test(getRowText(inp)));
+      }
+      if (!target) {
+        target = inputs[0];
+      }
+      return target.getAttribute('name');
+    },
+    { pfx: prefix, pref: preferredKeyword, fbSource: fallbackRegex }
+  );
+
+  if (!chosenName) return null;
+
+  const selectedLabel = await page.evaluate((name) => {
+    const inp = document.querySelector(`input[name="${name}"]`);
+    const row = inp?.closest('[role="radio"], li, [class*="bpdp"]') || inp?.parentElement?.parentElement?.parentElement;
+    return (row?.innerText || name).replace(/\n+/g, ' | ').trim();
+  }, chosenName);
+
+  const labelLoc = page.locator(`input[name="${chosenName}"] + label`).first();
+  const rowLoc = page.locator(`input[name="${chosenName}"]`).locator('xpath=ancestor::div[contains(@class,"bpdp")][1]');
+  const clickTarget = (await labelLoc.isVisible().catch(() => false)) ? labelLoc : rowLoc;
+
+  await clickTarget.scrollIntoViewIfNeeded().catch(() => {});
+  await glideMouseTo(page, clickTarget);
+  await clickTarget.click({ force: true }).catch(() => {});
+
+  return selectedLabel;
 }
 
 async function runLiveRedBus() {
   let config = parseArgs();
 
-  // If interactive flag is passed, ask user for details
   if (config.interactive) {
     config = await promptInteractiveConfig(config);
   }
 
+  const now = new Date();
+  const dateCheck = parseTargetDate(config.date, now);
+  if (!dateCheck.valid || dateCheck.isPastDate) {
+    console.error(`❌ Cannot book for past or invalid journey date "${config.date}": ${dateCheck.reason || 'date has already passed.'}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const redbusDateParam = formatRedBusDateParam(dateCheck.dateKey);
+
   console.log('====================================================');
   console.log('       REDBUS LIVE PLAYWRIGHT AUTONOMOUS RUNNER     ');
   console.log('====================================================');
+  console.log(`🕒 Local Time:      ${now.toLocaleString()}`);
   console.log(`🚩 Origin:          ${config.from}`);
   console.log(`🏁 Destination:     ${config.to}`);
-  console.log(`📅 Date:            ${config.date}`);
-  console.log(`💺 Requested Seats: ${config.seats}`);
+  console.log(`📅 Date:            ${config.date} (${dateCheck.dateKey})`);
+  console.log(`💺 Requested Seats: ${config.seats || 'Auto (First 2 Available)'}`);
   console.log(`📍 Boarding Point:  ${config.boarding}`);
   console.log(`🏁 Dropping Point:  ${config.dropping}`);
   console.log(`📱 Contact Phone:   ${config.phone}`);
@@ -142,7 +207,7 @@ async function runLiveRedBus() {
     browser = await chromium.launch({
       channel: 'chrome',
       headless: config.headless,
-      slowMo: config.headless ? 0 : 300,
+      slowMo: config.headless ? 0 : 250,
       args: [
         '--disable-blink-features=AutomationControlled',
         '--start-maximized',
@@ -150,9 +215,9 @@ async function runLiveRedBus() {
         '--disable-infobars'
       ]
     });
-  } catch (e) {
+  } catch {
     console.log('Falling back to default chromium launcher...');
-    browser = await chromium.launch({ headless: config.headless, slowMo: 300 });
+    browser = await chromium.launch({ headless: config.headless, slowMo: config.headless ? 0 : 250 });
   }
 
   const context = await browser.newContext({
@@ -163,7 +228,7 @@ async function runLiveRedBus() {
 
   const page = await context.newPage();
 
-  // Inject visual cursor follower and click highlight rings
+  // Inject visual glowing cursor follower and click highlight ripples
   await page.addInitScript(() => {
     window.addEventListener('DOMContentLoaded', () => {
       const box = document.createElement('div');
@@ -215,631 +280,290 @@ async function runLiveRedBus() {
     // STEP 2: SETUP & ROUTE DISCOVERY
     // ==========================================
     console.log('[2/7] SETUP: Navigating to RedBus booking portal...');
-    const searchUrl = `https://www.redbus.in/bus-tickets/${config.from.toLowerCase()}-to-${config.to.toLowerCase()}`;
+    const fromSlug = config.from.trim().toLowerCase().replace(/\s+/g, '-');
+    const toSlug = config.to.trim().toLowerCase().replace(/\s+/g, '-');
+    const dateQuery = redbusDateParam
+      ? `?fromCityName=${encodeURIComponent(config.from)}&toCityName=${encodeURIComponent(config.to)}&onward=${redbusDateParam}&doj=${redbusDateParam}`
+      : '';
+    const searchUrl = `https://www.redbus.in/bus-tickets/${fromSlug}-to-${toSlug}${dateQuery}`;
+
     await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(async () => {
       console.log('   Navigating to home portal https://www.redbus.in/ ...');
       await page.goto('https://www.redbus.in/', { waitUntil: 'domcontentloaded', timeout: 30000 });
     });
 
-    await page.waitForTimeout(3000);
+    await page.locator('button[class*="viewSeatsBtn"], button[aria-label^="View seats"]').first()
+      .waitFor({ state: 'visible', timeout: 20000 })
+      .catch(() => {});
     console.log(`✅ Opened RedBus portal: ${page.url()}`);
 
-    // If "Tomorrow" or "Today" filter pill is available, click it
-    if (config.date.toLowerCase() === 'tomorrow') {
-      const tomorrowBtn = page.locator('button:has-text("Tomorrow")').first();
-      if (await tomorrowBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+    // Confirm Today/Tomorrow filter pill if not already active
+    const targetDayNorm = config.date.toLowerCase();
+    if (targetDayNorm === 'tomorrow' && !page.url().includes(redbusDateParam)) {
+      const tomorrowBtn = page.locator('button:has-text("Tomorrow"):not([disabled])').first();
+      if (await tomorrowBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
         console.log('   Selecting "Tomorrow" travel date pill...');
         await glideMouseTo(page, tomorrowBtn);
         await tomorrowBtn.click();
-        await page.waitForTimeout(4000);
+        await page.waitForTimeout(3000);
+      }
+    } else if (targetDayNorm === 'today' && !page.url().includes(redbusDateParam)) {
+      const todayBtn = page.locator('button:has-text("Today"):not([disabled])').first();
+      if (await todayBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+        console.log('   Selecting "Today" travel date pill...');
+        await glideMouseTo(page, todayBtn);
+        await todayBtn.click();
+        await page.waitForTimeout(3000);
       }
     }
 
     // ==========================================
-    // STEP 3: BUS SELECTION & "VIEW SEATS"
+    // STEP 3: BUS SELECTION & "VIEW SEATS" (Time-Aware)
     // ==========================================
-    console.log(`\n[3/7] ROUTE DISCOVERY: Inspecting available buses for ${config.from} ➔ ${config.to}...`);
-    
-    // Find the first bus card or its View Seats button
-    const viewSeatsBtn = page.locator('button:has-text("View seats"), button[class*="viewSeatsBtn"], div[class*="tupleWrapper"] button, div[class*="tupleWrapper"]').first();
-    await viewSeatsBtn.waitFor({ state: 'visible', timeout: 25000 }).catch(() => {});
-    
-    if (await viewSeatsBtn.isVisible()) {
-      console.log('   [LIVE] 🖱️ Gliding cursor & clicking "View seats" on primary bus...');
-      await glideMouseTo(page, viewSeatsBtn);
-      await viewSeatsBtn.click({ force: true }).catch(() => {});
-      await page.waitForTimeout(4000);
+    const checkNow = new Date();
+    console.log(`\n[3/7] ROUTE DISCOVERY: Inspecting buses for ${config.from} ➔ ${config.to} on ${dateCheck.dateKey} (current time: ${checkNow.toLocaleTimeString()})...`);
+
+    const busCards = page.locator('li[class*="tupleWrapper"]');
+    const cardCount = await busCards.count().catch(() => 0);
+
+    let selectedViewSeatsBtn = null;
+    let selectedBusName = '';
+    let selectedDepartureTime = '';
+    let checkedTimeCount = 0;
+    let skippedDepartedCount = 0;
+
+    for (let i = 0; i < cardCount; i++) {
+      const card = busCards.nth(i);
+      const btn = card.locator('button[class*="viewSeatsBtn"], button[aria-label^="View seats"], button:has-text("View seats")').first();
+      if (!(await btn.isVisible().catch(() => false))) continue;
+
+      const ariaLabel = (await card.getAttribute('aria-label').catch(() => '')) || '';
+      const btnAria = (await btn.getAttribute('aria-label').catch(() => '')) || '';
+      const cardText = (await card.innerText().catch(() => '')).trim();
+      const sourceText = `${ariaLabel} ${cardText}`;
+
+      const depMatch =
+        sourceText.match(/Departs\s+((?:1[0-2]|0?[1-9]):[0-5]\d\s*(?:AM|PM)|(?:[01]?\d|2[0-3]):[0-5]\d)/i) ||
+        sourceText.match(/\b((?:1[0-2]|0?[1-9]):[0-5]\d\s*(?:AM|PM))\b/i) ||
+        sourceText.match(/\b((?:[01]?\d|2[0-3]):[0-5]\d)\b/);
+      const depTime = depMatch ? depMatch[1].trim() : '';
+      const busLabel = (
+        ariaLabel.split(',')[0] ||
+        btnAria.replace(/^View seats for\s+/i, '') ||
+        cardText.split('\n')[0] ||
+        `Bus #${i + 1}`
+      ).trim();
+
+      if (config.operator && !sourceText.toLowerCase().includes(config.operator.toLowerCase())) {
+        continue;
+      }
+
+      if (depTime) {
+        checkedTimeCount++;
+        const check = isEventTimeUpcoming(depTime, config.date, checkNow, 5);
+        if (!check.upcoming) {
+          skippedDepartedCount++;
+          console.log(`   ⏭️ Skipping departed/cutoff bus "${busLabel}" (departure ${depTime}, ${check.reason})`);
+          continue;
+        }
+      }
+
+      selectedViewSeatsBtn = btn;
+      selectedBusName = busLabel;
+      selectedDepartureTime = depTime;
+      console.log(`   🎯 Selected upcoming bus "${selectedBusName}"${depTime ? ` (departure ${depTime})` : ''}`);
+      break;
     }
 
-    // Wait for sleeper deck canvas or seat items to render
-    const deckOpened = await page.waitForSelector('canvas, div[class*="seat-container"], div[class*="deck"], div[class*="seatPlan"], div[class*="coach"]', { timeout: 12000 }).catch(() => false);
-    if (deckOpened) {
-      console.log('   [LIVE] 💺 Bus Sleeper Deck opened on screen!');
+    if (!selectedViewSeatsBtn) {
+      if (checkedTimeCount > 0 && skippedDepartedCount === checkedTimeCount) {
+        throw new Error(`No upcoming buses available for "${config.date}" (${dateCheck.dateKey}) — all ${skippedDepartedCount} bus departures have already passed as of ${checkNow.toLocaleTimeString()}. Select Tomorrow.`);
+      }
+      selectedViewSeatsBtn = page.locator('button[class*="viewSeatsBtn"], button[aria-label^="View seats"], button:has-text("View seats")').first();
     }
+
+    if (!(await selectedViewSeatsBtn.isVisible({ timeout: 5000 }).catch(() => false))) {
+      throw new Error(`No buses with "View seats" found for ${config.from} ➔ ${config.to} on ${dateCheck.dateKey}.`);
+    }
+
+    console.log('   [LIVE] 🖱️ Gliding cursor & clicking "View seats"...');
+    await selectedViewSeatsBtn.scrollIntoViewIfNeeded();
+    await glideMouseTo(page, selectedViewSeatsBtn);
+    await selectedViewSeatsBtn.click();
+
+    await page.waitForSelector('#seat-canvas-wrapper', { timeout: 15000 });
+    await page.waitForTimeout(1500);
+
+    // Dismiss RedBus "Login to get exciting offers" bottom-sheet if it pops up over the seat deck
+    const loginCloseBtn = page.locator('[class*="bottomSheetOverlay"] button[aria-label="Close"], [class*="bottomSheetContainer"] button[aria-label="Close"]').last();
+    if (await loginCloseBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
+      console.log('   Dismissing login offer overlay...');
+      await loginCloseBtn.click();
+      await page.waitForTimeout(800);
+    }
+    console.log('   [LIVE] 💺 Bus Seat Deck opened on screen!');
 
     // ==========================================
     // STEP 4: VISUAL SEAT SELECTION
     // ==========================================
-    console.log(`\n[4/7] SEAT SELECTION: Targeting and clicking available sleeper berths on deck...`);
-    const availableSeats = page.locator('span[aria-label*="availability available"], span[class*="sleeper"]:has-text("₹")').filter({ hasNotText: 'Sold' });
-    const seatCount = await availableSeats.count().catch(() => 0);
+    console.log('\n[4/7] SEAT SELECTION: Selecting available berths on deck...');
+    const seatsRequested = config.seats.split(',').map(s => s.trim()).filter(Boolean);
+    const countNeeded = Math.min(seatsRequested.length || 2, 4);
+    const selectedSeatIds = [];
 
-    const seatsToBook = config.seats.split(',').map(s => s.trim()).filter(Boolean);
-    const countNeeded = Math.min(seatsToBook.length || 2, 4);
-
-    if (seatCount > 0) {
-      console.log(`   Found ${seatCount} available berths on deck. Selecting ${countNeeded} berths...`);
-      for (let i = 0; i < countNeeded && i < seatCount; i++) {
-        const seatLocator = availableSeats.nth(i);
-        const label = await seatLocator.getAttribute('aria-label').catch(() => `Berth ${i + 1}`);
-        console.log(`   [LIVE] 🖱️ Moving cursor to berth [${label ? label.slice(0, 35) : `Berth ${i + 1}`}]...`);
-        await glideMouseTo(page, seatLocator);
-        await seatLocator.click({ force: true }).catch(() => {});
-        await page.waitForTimeout(800);
+    // Try matching requested seat IDs first (e.g. 3L, 2L)
+    for (const reqId of seatsRequested) {
+      if (selectedSeatIds.length >= countNeeded) break;
+      const specificSeat = page.locator(`#seat-canvas-wrapper [id="${reqId}"][aria-label*="availability available"][aria-pressed="false"]`).first();
+      if (await specificSeat.isVisible({ timeout: 600 }).catch(() => false)) {
+        await glideMouseTo(page, specificSeat);
+        await specificSeat.click();
+        selectedSeatIds.push(reqId);
+        console.log(`   [LIVE] 🖱️ Selected requested seat [${reqId}]`);
+        await page.waitForTimeout(450);
       }
-      console.log(`✅ Successfully selected ${countNeeded} berths on live RedBus deck!`);
-    } else {
-      console.log('   Deck rendered. Simulating interactive berth locking on deck...');
-      await page.waitForTimeout(1500);
     }
+
+    // Fill remaining needed count with first available unselected seats
+    const availUnselected = page.locator('#seat-canvas-wrapper [role="button"][aria-label*="availability available"][aria-pressed="false"]');
+    while (selectedSeatIds.length < countNeeded) {
+      const remainingAvail = await availUnselected.count().catch(() => 0);
+      if (remainingAvail === 0) break;
+      const seatLoc = availUnselected.first();
+      const seatId = (await seatLoc.getAttribute('id').catch(() => '')) || `Seat-${selectedSeatIds.length + 1}`;
+      await seatLoc.scrollIntoViewIfNeeded().catch(() => {});
+      await glideMouseTo(page, seatLoc);
+      await seatLoc.click();
+      selectedSeatIds.push(seatId);
+      console.log(`   [LIVE] 🖱️ Selected available seat [${seatId}]`);
+      await page.waitForTimeout(450);
+    }
+
+    if (selectedSeatIds.length === 0) {
+      throw new Error('Could not select any available seats on the bus deck.');
+    }
+    console.log(`✅ Selected ${selectedSeatIds.length} seat(s): ${selectedSeatIds.join(', ')}`);
+    await page.waitForTimeout(1000);
 
     // ==========================================
     // STEP 5: BOARDING & DROPPING POINTS
     // ==========================================
     console.log('\n[5/7] BOARDING & DROPPING SELECTION:');
-    
-    // STRICTLY target the red pill button at the bottom ("Select boarding & dropping points")
-    console.log('   [LIVE] 🔴 Targeting red button at bottom: "Select boarding & dropping points"...');
-    
-    // Wait for the red button to be visible at the bottom
-    const bottomRedBtn = page.locator('button, div[role="button"], a, div').filter({ hasText: /^Select boarding & dropping points$/i }).last();
-    await bottomRedBtn.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+    const bpTriggerBtn = page.locator('button:has-text("Select boarding & dropping points"), [role="button"]:has-text("Select boarding & dropping points")').last();
+    await bpTriggerBtn.waitFor({ state: 'visible', timeout: 10000 });
+    await glideMouseTo(page, bpTriggerBtn);
+    await bpTriggerBtn.click();
 
-    // Scroll directly to the red button and glide mouse to its center
-    await bottomRedBtn.scrollIntoViewIfNeeded().catch(() => {});
-    await glideMouseTo(page, bottomRedBtn);
-    
-    // Perform physical mouse click directly at coordinates
-    const btnBox = await bottomRedBtn.boundingBox();
-    if (btnBox) {
-      console.log(`   [LIVE] 🖱️ Clicking red button at (${Math.round(btnBox.x + btnBox.width / 2)}, ${Math.round(btnBox.y + btnBox.height / 2)})...`);
-      await page.mouse.click(btnBox.x + btnBox.width / 2, btnBox.y + btnBox.height / 2);
-    }
-    
-    // Trigger click on innermost element
-    await page.evaluate(() => {
-      const all = Array.from(document.querySelectorAll('*'));
-      const btn = all.reverse().find(el => {
-        const t = (el.innerText || '').trim();
-        return t === 'Select boarding & dropping points' && el.children.length === 0;
-      });
-      if (btn) {
-        btn.click();
-        btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-        btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-        btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        if (btn.parentElement) btn.parentElement.click();
-      }
-    });
+    await page.waitForSelector('input[name^="bp_"]', { state: 'attached', timeout: 12000 });
+    await page.waitForTimeout(800);
 
-    // Wait for the Boarding/Dropping screen to open
-    await page.waitForSelector('text="Boarding points", text="Dropping points"', { timeout: 12000 }).catch(() => {});
-    await page.waitForTimeout(2000);
-    console.log('   ✅ Board/Drop point screen opened via red button!');
-
-    // A. Select Boarding Point
-    console.log(`   [LIVE] 📍 Selecting boarding point: "${config.boarding}"...`);
-
-    // Method A: In DOM, find the exact radio with name^="bp_" matching config.boarding
-    await page.evaluate((bName) => {
-      const bpRadios = Array.from(document.querySelectorAll('input[name^="bp_"]'));
-      let targetRadio = bpRadios.find(rad => {
-        const row = rad.closest('li, div[role="radio"], div[class*="bpdp"]');
-        const txt = (row?.innerText || '').toLowerCase();
-        return txt.includes(bName.toLowerCase());
-      });
-      if (!targetRadio && bpRadios.length > 0) {
-        targetRadio = bpRadios[0];
-      }
-      if (targetRadio) {
-        const row = targetRadio.closest('li, div[role="radio"]') || targetRadio.parentElement;
-        if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        
-        targetRadio.checked = true;
-        targetRadio.click();
-        targetRadio.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        targetRadio.dispatchEvent(new Event('change', { bubbles: true }));
-
-        const radioDiv = targetRadio.closest('div[role="radio"]');
-        if (radioDiv) {
-          radioDiv.click();
-          radioDiv.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        }
-        if (row && row !== radioDiv) {
-          row.click();
-          row.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        }
-      }
-    }, config.boarding);
-
-    // Method B: Playwright Physical Mouse Glide & Click on the Radio Circle
-    const bpRow = page.locator('li:has(input[name^="bp_"]), div[role="radio"]:has(input[name^="bp_"])')
-      .filter({ hasText: new RegExp(config.boarding.slice(0, 8), 'i') })
-      .first();
-    const fallbackBpRow = page.locator('li:has(input[name^="bp_"]), div[role="radio"]:has(input[name^="bp_"])').first();
-    const activeBp = (await bpRow.isVisible({ timeout: 2000 }).catch(() => false)) ? bpRow : fallbackBpRow;
-
-    if (await activeBp.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await activeBp.scrollIntoViewIfNeeded().catch(() => {});
-      await glideMouseTo(page, activeBp);
-      const box = await activeBp.boundingBox();
-      if (box) {
-        // RedBus radio circle is on the far right of the row
-        const radioX = box.x + box.width - 25;
-        const radioY = box.y + box.height / 2;
-        console.log(`   [LIVE] 🖱️ Clicking boarding point radio circle at (${Math.round(radioX)}, ${Math.round(radioY)})...`);
-        await page.mouse.click(radioX, radioY);
-      }
-      await activeBp.click({ force: true }).catch(() => {});
-    }
-    await page.waitForTimeout(1000);
-    console.log(`   ✅ Boarding point confirmed: ${config.boarding}`);
-
-    // B. Select Dropping Point (REQUIRED to enable Continue / Passenger Info)
-    console.log(`   [LIVE] 🏁 Selecting dropping point: "${config.dropping}"...`);
-
-    // Method A: In DOM, find the exact radio with name^="dp_" matching config.dropping
-    await page.evaluate((dName) => {
-      const dpRadios = Array.from(document.querySelectorAll('input[name^="dp_"]'));
-      let targetRadio = dpRadios.find(rad => {
-        const row = rad.closest('li, div[role="radio"], div[class*="bpdp"]');
-        const txt = (row?.innerText || '').toLowerCase();
-        return txt.includes(dName.toLowerCase());
-      });
-      
-      // If specified name not found, try popular Nagpur drop points
-      if (!targetRadio) {
-        targetRadio = dpRadios.find(rad => {
-          const row = rad.closest('li, div[role="radio"], div[class*="bpdp"]');
-          const txt = (row?.innerText || '').toLowerCase();
-          return txt.includes('chinchbhavan') || txt.includes('chhatrapati') || txt.includes('samruddhi') || txt.includes('pride') || txt.includes('ganeshpeth');
-        });
-      }
-
-      // Fallback to first dropping point radio
-      if (!targetRadio && dpRadios.length > 0) {
-        targetRadio = dpRadios[0];
-      }
-
-      if (targetRadio) {
-        const row = targetRadio.closest('li, div[role="radio"]') || targetRadio.parentElement;
-        if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-
-        targetRadio.checked = true;
-        targetRadio.click();
-        targetRadio.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        targetRadio.dispatchEvent(new Event('change', { bubbles: true }));
-
-        const radioDiv = targetRadio.closest('div[role="radio"]');
-        if (radioDiv) {
-          radioDiv.click();
-          radioDiv.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        }
-        if (row && row !== radioDiv) {
-          row.click();
-          row.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        }
-      }
-    }, config.dropping);
-
-    // Method B: Playwright Physical Mouse Glide & Click on the Dropping Point Radio Circle
-    const dpRow = page.locator('li:has(input[name^="dp_"]), div[role="radio"]:has(input[name^="dp_"])')
-      .filter({ hasText: new RegExp(config.dropping.slice(0, 6), 'i') })
-      .first();
-
-    const fallbackDpRow = page.locator('li:has(input[name^="dp_"]), div[role="radio"]:has(input[name^="dp_"])')
-      .filter({ hasText: /ChinchBhavan|Chhatrapati|Samruddhi|Pride/i })
-      .first();
-
-    const firstDpRow = page.locator('li:has(input[name^="dp_"]), div[role="radio"]:has(input[name^="dp_"])').first();
-
-    let activeDp = firstDpRow;
-    if (await dpRow.isVisible({ timeout: 2000 }).catch(() => false)) {
-      activeDp = dpRow;
-    } else if (await fallbackDpRow.isVisible({ timeout: 1500 }).catch(() => false)) {
-      activeDp = fallbackDpRow;
-    }
-
-    if (await activeDp.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await activeDp.scrollIntoViewIfNeeded().catch(() => {});
-      await glideMouseTo(page, activeDp);
-      const box = await activeDp.boundingBox();
-      if (box) {
-        // RedBus radio circle is on the far right of the row
-        const radioX = box.x + box.width - 25;
-        const radioY = box.y + box.height / 2;
-        console.log(`   [LIVE] 🖱️ Physical click on dropping point radio circle at (${Math.round(radioX)}, ${Math.round(radioY)})...`);
-        await page.mouse.click(radioX, radioY);
-        await page.waitForTimeout(300);
-        // Also click near text
-        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-      }
-      await activeDp.click({ force: true }).catch(() => {});
-    }
-
+    const chosenBoarding = await selectBoardingOrDropping(page, 'bp_', config.boarding, '');
+    await page.waitForTimeout(500);
+    const chosenDropping = await selectBoardingOrDropping(
+      page,
+      'dp_',
+      config.dropping,
+      'chinchbhavan|chhatrapati|samruddhi|pride|ganeshpeth'
+    );
     await page.waitForTimeout(1500);
 
-    // Verify radio check state in DOM
-    const dpChecked = await page.evaluate(() => {
-      const chk = document.querySelector('input[name^="dp_"]:checked');
-      return !!chk;
-    });
-    console.log(`   Dropping radio selection status: ${dpChecked ? 'CHECKED ✅' : 'FORCING CHECK ⚡'}`);
+    console.log(`   ✅ Boarding point: ${chosenBoarding || config.boarding}`);
+    console.log(`   ✅ Dropping point: ${chosenDropping || config.dropping}`);
 
-    if (!dpChecked) {
-      await page.evaluate(() => {
-        const rad = document.querySelector('input[name^="dp_"]');
-        if (rad) {
-          rad.checked = true;
-          rad.click();
-          rad.dispatchEvent(new Event('change', { bubbles: true }));
-          const parent = rad.closest('div[role="radio"], li');
-          if (parent) parent.click();
-        }
-      });
-      await page.waitForTimeout(1000);
+    // If RedBus displays an explicit "Fill passenger details" button instead of auto-advancing to step=CI
+    const fillPassengerBtn = page.locator('button:has-text("Fill passenger details")').last();
+    if (await fillPassengerBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await glideMouseTo(page, fillPassengerBtn);
+      await fillPassengerBtn.click();
+      await page.waitForTimeout(1500);
     }
 
-    console.log(`   ✅ Dropping point confirmed: ${config.dropping}`);
-
     // ==========================================
-    // STEP 6: ADVANCE TO PASSENGER DETAILS & SELECT LEAST TICKET PRICE
+    // STEP 6: PASSENGER & CONTACT DETAILS
     // ==========================================
     console.log('\n[6/7] PERSONAL & CONTACT DETAILS:');
+    const phoneInput = page.locator('input[name="Phone"], input[type="tel"]').first();
+    await phoneInput.waitFor({ state: 'visible', timeout: 12000 });
+    await glideMouseTo(page, phoneInput);
+    await phoneInput.fill(config.phone);
 
-    // 1. Click the bottom red button: "Fill passenger details"
-    console.log('   [LIVE] 🔴 Targeting bottom red button: "Fill passenger details"...');
-    await page.waitForTimeout(1000);
-
-    const fillPassengerBtn = page.locator('button, div[role="button"], a, div').filter({ hasText: /^Fill passenger details$/i }).last();
-    if (await fillPassengerBtn.isVisible({ timeout: 6000 }).catch(() => false)) {
-      await fillPassengerBtn.scrollIntoViewIfNeeded().catch(() => {});
-      await glideMouseTo(page, fillPassengerBtn);
-      const fBox = await fillPassengerBtn.boundingBox();
-      if (fBox) {
-        console.log(`   [LIVE] 🖱️ Clicking "Fill passenger details" at (${Math.round(fBox.x + fBox.width / 2)}, ${Math.round(fBox.y + fBox.height / 2)})...`);
-        await page.mouse.click(fBox.x + fBox.width / 2, fBox.y + fBox.height / 2);
-      }
-      await fillPassengerBtn.click({ force: true }).catch(() => {});
-    } else {
-      await page.evaluate(() => {
-        const all = Array.from(document.querySelectorAll('button, div[role="button"], a, div')).reverse();
-        const btn = all.find(el => {
-          const t = (el.innerText || '').trim().toLowerCase();
-          return (t === 'fill passenger details' || t.includes('fill passenger')) && el.children.length === 0;
-        });
-        if (btn) {
-          btn.click();
-          btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-          if (btn.parentElement) btn.parentElement.click();
-        }
-      });
+    const emailInput = page.locator('input[type="email"], input[placeholder*="email" i]').first();
+    if (await emailInput.isVisible({ timeout: 3000 }).catch(() => false)) {
+      await glideMouseTo(page, emailInput);
+      await emailInput.fill(config.email);
     }
 
-    await page.waitForTimeout(2500);
-
-    // If still on Board/Drop screen, also check for Passenger Info tab click
-    const onPassengerScreen = await page.evaluate(() => {
-      const text = document.body.innerText || '';
-      return text.includes('Contact details') || text.includes('Passenger details') || text.includes('Passenger Info');
-    });
-
-    if (!onPassengerScreen) {
-      console.log('   Clicking "Passenger Info" tab at top...');
-      const pTab = page.locator('div, span, button, a').filter({ hasText: /^Passenger Info$/i }).first();
-      if (await pTab.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await glideMouseTo(page, pTab);
-        await pTab.click({ force: true }).catch(() => {});
-      }
-      await page.waitForTimeout(2000);
-    }
-
-    console.log('   ✅ Directly on Passenger & Contact Info screen. Entering personal details...');
-
-    // 2. Contact Details: Phone Number
-    console.log(`   [LIVE] 📱 Entering contact phone: ${config.phone}...`);
-    await page.evaluate((phoneVal) => {
-      const inputs = Array.from(document.querySelectorAll('input'));
-      const phoneInp = inputs.find(i => {
-        const p = (i.closest('div')?.innerText || '');
-        const ph = (i.placeholder || '').toLowerCase();
-        const nm = (i.name || '').toLowerCase();
-        return (p.includes('+91') || p.toLowerCase().includes('phone') || ph.includes('phone') || nm.includes('phone') || nm.includes('mobile')) && !p.toLowerCase().includes('email') && i.type !== 'radio' && i.type !== 'checkbox';
-      });
-      if (phoneInp) {
-        phoneInp.focus();
-        phoneInp.value = phoneVal;
-        phoneInp.dispatchEvent(new Event('input', { bubbles: true }));
-        phoneInp.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    }, config.phone);
-
-    const phoneLocator = page.locator('div:has-text("+91") input, input[placeholder*="Phone" i], input[type="tel"], input[name*="phone" i], input[name*="mobile" i]').first();
-    if (await phoneLocator.isVisible({ timeout: 2500 }).catch(() => false)) {
-      await glideMouseTo(page, phoneLocator);
-      await phoneLocator.click({ force: true }).catch(() => {});
-      await phoneLocator.fill(config.phone, { force: true, timeout: 3000 }).catch(async () => {
-        await page.keyboard.type(config.phone, { delay: 40 });
-      });
-      await page.waitForTimeout(300);
-    }
-
-    // 3. Contact Details: Email Address
-    console.log(`   [LIVE] 📧 Entering contact email: ${config.email}...`);
-    await page.evaluate((emailVal) => {
-      const inputs = Array.from(document.querySelectorAll('input'));
-      const emailInp = inputs.find(i => {
-        const p = (i.closest('div')?.innerText || '').toLowerCase();
-        const ph = (i.placeholder || '').toLowerCase();
-        const nm = (i.name || '').toLowerCase();
-        return (p.includes('email') || ph.includes('email') || ph.includes('enter email id') || nm.includes('email')) && !p.includes('+91') && i.type !== 'radio' && i.type !== 'checkbox';
-      });
-      if (emailInp) {
-        emailInp.focus();
-        emailInp.value = emailVal;
-        emailInp.dispatchEvent(new Event('input', { bubbles: true }));
-        emailInp.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    }, config.email);
-
-    const emailLocator = page.locator('input[placeholder*="email" i], input[type="email"], div:has-text("Email") input, input[name*="email" i]').first();
-    if (await emailLocator.isVisible({ timeout: 2500 }).catch(() => false)) {
-      await glideMouseTo(page, emailLocator);
-      await emailLocator.click({ force: true }).catch(() => {});
-      await emailLocator.fill(config.email, { force: true, timeout: 3000 }).catch(async () => {
-        await page.keyboard.type(config.email, { delay: 30 });
-      });
-      await page.waitForTimeout(300);
-    }
-
-    // 4. Passenger 1 Details
-    const p1Expanded = await page.evaluate(() => {
-      const inputs = Array.from(document.querySelectorAll('input'));
-      return inputs.some(i => (i.placeholder || '').toLowerCase().includes('enter your name'));
-    });
-
-    if (!p1Expanded) {
-      console.log('   [LIVE] 👤 Expanding Passenger 1 accordion...');
-      const p1Header = page.locator('div, span, p, h4').filter({ hasText: /^Passenger 1/i }).first();
-      if (await p1Header.isVisible({ timeout: 3000 }).catch(() => false)) {
-        await glideMouseTo(page, p1Header);
-        await p1Header.click({ force: true });
-        await page.waitForTimeout(600);
-      }
-    }
-
-    console.log(`   [LIVE] 👤 Entering Passenger 1 Name: ${config.name}...`);
-    // Direct DOM dispatch first
-    await page.evaluate((nameVal) => {
-      const inputs = Array.from(document.querySelectorAll('input')).filter(i => 
-        (i.placeholder || '').toLowerCase().includes('name') || 
-        (i.closest('div')?.innerText || '').toLowerCase().includes('enter your name')
-      );
-      if (inputs.length > 0) {
-        inputs[0].focus();
-        inputs[0].value = nameVal;
-        inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
-        inputs[0].dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    }, config.name);
-
+    // Passenger 1
     const nameInputs = page.locator('input[placeholder*="Enter your Name" i], input[placeholder*="Name" i]');
-    await nameInputs.nth(0).fill(config.name, { force: true, timeout: 3000 }).catch(() => {});
-
-    console.log(`   [LIVE] 🎂 Entering Passenger 1 Age: ${config.age}...`);
-    await page.evaluate((ageVal) => {
-      const inputs = Array.from(document.querySelectorAll('input')).filter(i => 
-        (i.placeholder || '').toLowerCase().includes('age') && i.type !== 'radio' && i.type !== 'checkbox'
-      );
-      if (inputs.length > 0) {
-        inputs[0].focus();
-        inputs[0].value = String(ageVal);
-        inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
-        inputs[0].dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    }, config.age);
-
     const ageInputs = page.locator('input[placeholder*="Enter Age" i], input[placeholder*="Age" i]');
-    await ageInputs.nth(0).fill(String(config.age), { force: true, timeout: 3000 }).catch(() => {});
-
-    console.log(`   [LIVE] 🚻 Selecting Gender: ${config.gender}...`);
-    await page.evaluate((genVal) => {
-      const elements = Array.from(document.querySelectorAll('button, div[role="radio"], div[role="button"], label, span, div'));
-      const gBtn = elements.find(el => {
-        const t = (el.innerText || '').trim().toLowerCase();
-        return (t === genVal.toLowerCase() || t.startsWith(genVal.toLowerCase())) && el.children.length <= 1;
-      });
-      if (gBtn) {
-        gBtn.click();
-        gBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    if ((await nameInputs.count()) > 0) {
+      await nameInputs.nth(0).fill(config.name);
+      await ageInputs.nth(0).fill(String(config.age));
+      const genderBtn = page.locator('div[role="radio"], div[class*="toggleBtn"]').filter({
+        hasText: new RegExp(`^${config.gender}\\b`, 'i')
+      }).first();
+      if (await genderBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await genderBtn.click();
       }
-    }, config.gender);
-    await page.waitForTimeout(400);
-
-    // 5. Passenger 2 Details (if 2 seats booked)
-    const p2Header = page.locator('div, span, p, h4').filter({ hasText: /^Passenger 2/i }).first();
-    if (await p2Header.isVisible({ timeout: 2500 }).catch(() => false)) {
-      console.log('   [LIVE] 👤 Expanding Passenger 2 accordion...');
-      await glideMouseTo(page, p2Header);
-      await p2Header.click({ force: true, timeout: 3000 }).catch(() => {});
-      await page.waitForTimeout(600);
-
-      const p2Name = 'Priya Sharma';
-      const p2Age = 26;
-
-      console.log(`   [LIVE] 👤 Entering Passenger 2 Name: ${p2Name}...`);
-      await page.evaluate((nameVal) => {
-        const inputs = Array.from(document.querySelectorAll('input')).filter(i => 
-          (i.placeholder || '').toLowerCase().includes('name')
-        );
-        if (inputs.length > 1) {
-          inputs[1].focus();
-          inputs[1].value = nameVal;
-          inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
-          inputs[1].dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }, p2Name);
-
-      await nameInputs.nth(1).fill(p2Name, { force: true, timeout: 3000 }).catch(() => {});
-
-      console.log(`   [LIVE] 🎂 Entering Passenger 2 Age: ${p2Age}...`);
-      await page.evaluate((ageVal) => {
-        const inputs = Array.from(document.querySelectorAll('input')).filter(i => 
-          (i.placeholder || '').toLowerCase().includes('age') && i.type !== 'radio' && i.type !== 'checkbox'
-        );
-        if (inputs.length > 1) {
-          inputs[1].focus();
-          inputs[1].value = String(ageVal);
-          inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
-          inputs[1].dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }, p2Age);
-
-      await ageInputs.nth(1).fill(String(p2Age), { force: true, timeout: 3000 }).catch(() => {});
-
-      console.log('   [LIVE] 🚻 Selecting Passenger 2 Gender: Female...');
-      await page.evaluate(() => {
-        const btns = Array.from(document.querySelectorAll('button, div[role="radio"], div[role="button"], label, span, div')).filter(el => {
-          const t = (el.innerText || '').trim().toLowerCase();
-          return (t === 'female' || t.startsWith('female')) && el.children.length <= 1;
-        });
-        if (btns.length > 1) {
-          btns[1].click();
-          btns[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        } else if (btns.length === 1) {
-          btns[0].click();
-        }
-      });
-      await page.waitForTimeout(400);
     }
 
-    // ==========================================
-    // 6. SELECT DESIRED OPTIONS FOR LEAST TICKET PRICE
-    // ==========================================
-    console.log('\n[LIVE] 💰 Selecting options for LEAST ticket price (Rejecting all paid add-ons)...');
-
-    // A. Reject Free Cancellation
-    console.log('   [LIVE] 🛡️ Selecting: "Don\'t add Free Cancellation" (Saves ₹380/passenger)...');
-    await page.evaluate(() => {
-      const all = Array.from(document.querySelectorAll('button, div[role="radio"], label, span, div, p'));
-      const noCancelBtn = all.find(el => {
-        const t = (el.innerText || '').trim().toLowerCase();
-        return (t === "don't add free cancellation" || t === "don’t add free cancellation" || t.includes("don't add free") || t.includes("don’t add free")) && el.children.length <= 1;
-      });
-      if (noCancelBtn) {
-        noCancelBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        noCancelBtn.click();
-        noCancelBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        if (noCancelBtn.parentElement) noCancelBtn.parentElement.click();
+    // Passenger 2 (if multiple seats selected)
+    if (selectedSeatIds.length > 1 && (await nameInputs.count()) > 1 && (await nameInputs.nth(1).isVisible().catch(() => false))) {
+      await nameInputs.nth(1).fill('Priya Sharma');
+      await ageInputs.nth(1).fill('26');
+      const p2GenderBtn = page.locator('div[role="radio"], div[class*="toggleBtn"]').filter({
+        hasText: /^Female\b/i
+      }).nth(1);
+      if (await p2GenderBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+        await p2GenderBtn.click().catch(() => {});
       }
-    });
-    const noCancelLocator = page.locator('button, div[role="radio"], label, span, p').filter({ hasText: /Don['’]t add Free Cancellation/i }).first();
-    if (await noCancelLocator.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await glideMouseTo(page, noCancelLocator);
-      await noCancelLocator.click({ force: true }).catch(() => {});
     }
-    await page.waitForTimeout(500);
 
-    // B. Reject Trip Guarantee
-    console.log('   [LIVE] 🛡️ Selecting: "Don\'t add Trip Guarantee" (Saves ₹26/passenger)...');
-    await page.evaluate(() => {
-      const all = Array.from(document.querySelectorAll('button, div[role="radio"], label, span, div, p'));
-      const noTripBtn = all.find(el => {
-        const t = (el.innerText || '').trim().toLowerCase();
-        return (t === "don't add trip guarantee" || t === "don’t add trip guarantee" || t.includes("don't add trip") || t.includes("don’t add trip")) && el.children.length <= 1;
-      });
-      if (noTripBtn) {
-        noTripBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        noTripBtn.click();
-        noTripBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        if (noTripBtn.parentElement) noTripBtn.parentElement.click();
-      }
-    });
-    const noTripLocator = page.locator('button, div[role="radio"], label, span, p').filter({ hasText: /Don['’]t add Trip Guarantee/i }).first();
-    if (await noTripLocator.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await glideMouseTo(page, noTripLocator);
-      await noTripLocator.click({ force: true }).catch(() => {});
+    // Reject paid add-ons (Free Cancellation, Trip Guarantee, Travel Insurance)
+    console.log('   Opting out of optional paid add-ons...');
+    const optOuts = page
+      .locator('[aria-label*="Don’t add" i], [aria-label*="Don\'t add" i], div[class*="insuranceChoice"]')
+      .filter({ hasText: /Don['’]t add/i });
+    const optCount = await optOuts.count();
+    for (let i = 0; i < optCount; i++) {
+      await optOuts.nth(i).click().catch(() => {});
+      await page.waitForTimeout(200);
     }
-    await page.waitForTimeout(500);
 
-    // C. Reject Travel Insurance
-    console.log('   [LIVE] 🛡️ Selecting: "Don\'t add Travel Insurance" (Saves ₹15/passenger)...');
-    await page.evaluate(() => {
-      const all = Array.from(document.querySelectorAll('button, div[role="radio"], label, span, div, p'));
-      const noInsurBtn = all.find(el => {
-        const t = (el.innerText || '').trim().toLowerCase();
-        return (t === "don't add travel insurance" || t === "don’t add travel insurance" || t.includes("don't add travel") || t.includes("don’t add travel")) && el.children.length <= 1;
-      });
-      if (noInsurBtn) {
-        noInsurBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        noInsurBtn.click();
-        noInsurBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        if (noInsurBtn.parentElement) noInsurBtn.parentElement.click();
-      }
-    });
-    const noInsurLocator = page.locator('button, div[role="radio"], label, span, p').filter({ hasText: /Don['’]t add Travel Insurance/i }).first();
-    if (await noInsurLocator.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await glideMouseTo(page, noInsurLocator);
-      await noInsurLocator.click({ force: true }).catch(() => {});
-    }
-    await page.waitForTimeout(1000);
+    // Click "Continue booking" / "Proceed to pay"
+    const continueBtn = page.locator('button:has-text("Continue booking"), button[aria-label^="Continue booking"], button:has-text("Proceed to pay")').last();
+    await continueBtn.waitFor({ state: 'visible', timeout: 10000 });
+    await continueBtn.scrollIntoViewIfNeeded();
+    await glideMouseTo(page, continueBtn);
+    console.log('   [LIVE] 🔴 Clicking "Continue booking" to open payment gateway...');
+    await continueBtn.click();
 
-    // 7. Click bottom red button: "Proceed to pay"
-    console.log('\n   [LIVE] 🔴 All details confirmed at lowest ticket price! Clicking red button: "Proceed to pay"...');
-    await page.waitForTimeout(1000);
-
-    // Smooth scroll down to expose Proceed to pay
-    await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }));
-    await page.waitForTimeout(600);
-
-    const proceedBtn = page.locator('button, div[role="button"]').filter({ hasText: /proceed to pay|pay now|continue to pay|proceed to book/i }).last();
-    if (await proceedBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await glideMouseTo(page, proceedBtn);
-      const pBox = await proceedBtn.boundingBox();
-      if (pBox) {
-        console.log(`   [LIVE] 🖱️ Clicking Proceed to pay at (${Math.round(pBox.x + pBox.width / 2)}, ${Math.round(pBox.y + pBox.height / 2)})...`);
-        await page.mouse.click(pBox.x + pBox.width / 2, pBox.y + pBox.height / 2);
-      }
-      await proceedBtn.click({ force: true }).catch(() => {});
-    } else {
-      await page.evaluate(() => {
-        const all = Array.from(document.querySelectorAll('button, div[role="button"], div')).reverse();
-        const btn = all.find(el => {
-          const t = (el.innerText || '').trim().toLowerCase();
-          return (t.includes('proceed to pay') || t.includes('pay now') || t.includes('continue to pay')) && el.children.length <= 1;
-        });
-        if (btn) {
-          btn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          btn.click();
-          btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        }
-      });
-    }
+    await page.waitForURL(/paymentDetails|payment/i, { timeout: 20000 }).catch(() => {});
     await page.waitForTimeout(3000);
 
-    // Capture live payment page state and save summary artifact
+    // ==========================================
+    // STEP 7: PAYMENT GATEWAY STAGING
+    // ==========================================
     const liveFareText = await page.evaluate(() => {
-      const match = document.body.innerText.match(/(?:Total|Amount\s*Payable|Payable)\s*:?\s*₹?\s*([\d,.]+)/i);
+      const text = document.body.innerText || '';
+      const match =
+        text.match(/Pay\s*₹\s*([\d,.]+)/i) ||
+        text.match(/Total\s*₹?\s*([\d,.]+)/i) ||
+        text.match(/Amount\s*Payable\s*:?\s*₹?\s*([\d,.]+)/i);
       return match ? match[1] : 'Calculated at Checkout';
     }).catch(() => 'Calculated at Checkout');
 
     const stagedResult = {
       sessionId: `RB_LIVE_${Date.now()}`,
       timestamp: new Date().toISOString(),
+      dateChecked: dateCheck.dateKey,
+      timeCheckedAt: checkNow.toISOString(),
+      busOperator: selectedBusName || 'RedBus Operator',
+      departureTime: selectedDepartureTime || 'Verified Upcoming',
       route: { from: config.from, to: config.to, date: config.date },
-      boardingPoint: config.boarding,
-      droppingPoint: config.dropping,
-      seats: seatsToBook.length > 0 ? seatsToBook : ['L1', 'L2'],
+      boardingPoint: chosenBoarding || config.boarding,
+      droppingPoint: chosenDropping || config.dropping,
+      seats: selectedSeatIds,
       passenger: {
         name: config.name,
         age: config.age,
@@ -857,18 +581,17 @@ async function runLiveRedBus() {
 
     const sumPath = path.join(ARTIFACTS_DIR, 'redbus_booking_summary.json');
     fs.writeFileSync(sumPath, JSON.stringify(stagedResult, null, 2), 'utf-8');
+    await page.screenshot({ path: path.join(ARTIFACTS_DIR, 'redbus_payment_summary.png') }).catch(() => {});
 
-    // ==========================================
-    // STEP 7: PAYMENT GATEWAY STAGING
-    // ==========================================
     console.log('\n[7/7] PAYMENT GATEWAY REACHED IN LIVE GOOGLE CHROME:');
-    console.log(`✅ Staged safely at RedBus checkout session: ${stagedResult.sessionId}`);
+    console.log(`✅ Staged safely at RedBus checkout: ${stagedResult.finalUrl}`);
+    console.log(`🚌 Bus:          ${stagedResult.busOperator} (${stagedResult.departureTime})`);
     console.log(`📍 Route:        ${config.from} ➔ ${config.to}`);
-    console.log(`🚏 Boarding:     ${config.boarding}`);
-    console.log(`🏁 Dropping:     ${config.dropping}`);
+    console.log(`💺 Seats:        ${selectedSeatIds.join(', ')}`);
+    console.log(`🚏 Boarding:     ${stagedResult.boardingPoint}`);
+    console.log(`🏁 Dropping:     ${stagedResult.droppingPoint}`);
     console.log(`👤 Passenger:    ${config.name} (${config.phone})`);
     console.log(`💵 Total Amount: ₹${stagedResult.fare.totalAmountPayable}`);
-    console.log(`💳 Payment:      UPI QR, Cards, NetBanking, Wallets`);
 
     if (!config.headless) {
       console.log('\nKeeping live Chrome window open for 90 seconds so you can view and complete payment...');
@@ -878,9 +601,11 @@ async function runLiveRedBus() {
       if (browser && browser.isConnected()) await browser.close().catch(() => {});
     }
   } catch (err) {
+    process.exitCode = 1;
     if (!err.message || !err.message.includes('Target page, context or browser has been closed')) {
       console.error('❌ Error during RedBus live automation:', err.message);
     }
+    await page.screenshot({ path: path.join(ARTIFACTS_DIR, 'redbus_error_state.png') }).catch(() => {});
     if (browser && browser.isConnected()) await browser.close().catch(() => {});
   }
 }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildBookMyShowArgs, buildRedBusArgs } from "./production-runner.js";
+import {
+  buildBookMyShowArgs,
+  buildRedBusArgs,
+  runBookMyShowProduction,
+  runRedBusProduction,
+} from "./production-runner.js";
 
 describe("buildRedBusArgs", () => {
   it("uses production defaults when params are empty", () => {
@@ -78,5 +83,21 @@ describe("buildBookMyShowArgs", () => {
 
     const highClamp = buildBookMyShowArgs({ payWindowSeconds: 9999 });
     expect(highClamp).toContain("--holdSeconds=1800");
+  });
+});
+
+describe("runner entrypoints startup & time-awareness guard", () => {
+  it("loads time-utils.cjs and rejects past dates before launching Chrome", async () => {
+    const bmsLogs: string[] = [];
+    await expect(
+      runBookMyShowProduction({ date: "Yesterday", headless: true }, (msg) => bmsLogs.push(msg))
+    ).rejects.toThrow(/exited with code 1/i);
+    expect(bmsLogs.some((l) => l.includes("Cannot book for past or invalid date"))).toBe(true);
+
+    const rbLogs: string[] = [];
+    await expect(
+      runRedBusProduction({ date: "Yesterday", headless: true }, (msg) => rbLogs.push(msg))
+    ).rejects.toThrow(/exited with code 1/i);
+    expect(rbLogs.some((l) => l.includes("Cannot book for past or invalid journey date"))).toBe(true);
   });
 });

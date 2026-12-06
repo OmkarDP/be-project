@@ -75,6 +75,7 @@ A centralized, form-driven browser automation platform built with **Node.js**, *
 │   └── runners/
 │       ├── bookmyshow.cjs              # Standalone CommonJS Playwright runner for in.bookmyshow.com
 │       ├── redbus.cjs                  # Standalone CommonJS Playwright runner for redbus.in
+│       ├── time-utils.cjs              # Shared time-awareness helpers (rejects past dates & passed showtimes/departures)
 │       └── artifacts/                  # Runtime JSON summaries & screenshots (created at runtime, gitignored)
 ├── tests/
 │   └── automation-hub.spec.ts          # Playwright E2E tests against http://localhost:4000
@@ -180,7 +181,7 @@ Launches local Google Chrome (`channel: "chrome"`, `slowMo: 250` when headed, `1
 2. **Search (Movie Lookup):** Opens the BookMyShow search bar, types the movie query, strips stop words (`the`, `a`, `an`, `of`, `in`, `on`, `and`, `-`) for keyword fallback, inspects `a[href*="/movies/"]` suggestions, and navigates to the matched movie page.
 3. **Navigate (Book Tickets & Date):** Clicks `Book tickets` (selecting `2D` if a format modal appears). If the requested title is an unreleased/upcoming movie without showtimes, handles the `Interested` state or switches to a live showtime listing when Pune/theater is requested. Selects `Today` or `Tomorrow` date tab on the `/buytickets/` page.
 4. **Extract Data:** Scrapes theater rows (`.ReactVirtualized__Grid__innerScrollContainer > div`, with fallback to `a[href*="/cinemas/"]`) and available showtime pills (`AM`/`PM`), saving them to `playwright/runners/artifacts/extracted_theaters.json`.
-5. **Filter & Select Showtime:** Matches theater keywords (expanding `wakad` with PCMC/nearby multiplex keywords `millennium`, `phoenix`, `chinchwad`, `elpro`) and clicks the matching showtime pill (falling back to the first available pill if none match).
+5. **Filter & Select Upcoming Showtime:** Matches theater keywords (expanding `wakad` with PCMC/nearby multiplex keywords `millennium`, `phoenix`, `chinchwad`, `elpro`), filters out showtime pills whose time has already passed or is within 5 minutes of the current local time via `time-utils.cjs`, and clicks the earliest upcoming showtime pill (throwing an error if all showtimes for `Today` have passed).
 6. **Seat Selection (Konva Canvas):** Sets the seat quantity range slider, clicks `Select Seats`, waits for `.konvajs-content`, inspects `window.Konva.stages[0].find('Rect')` for available seats (`stroke` `#1FAD3E` / `rgb(31, 173, 62)` and `fill` `#FFFFFF`), finds consecutive adjacent seats in the same row, moves the mouse smoothly, and clicks each seat. Clicks `Pay`, accepts Terms & Conditions (`Accept`) if shown, and clicks `Skip` on the Food & Beverage modal if shown.
 7. **Guest Checkout:** Fills `#deemed-email` / email input and `#deemed-mobile-number` / mobile input and clicks `Submit` / `Continue`.
 8. **Final Payment Page (Safe Halt):** Extracts visible payment options (`Pay by any UPI App`, `Debit/Credit Card`, `Mobile Wallets`, `Gift Voucher`, `Net Banking`, `Pay Later`, `Redeem Points`), total payable amount, and seat labels; saves `booking_summary.png` and `booking_summary.json`; and keeps Chrome open for `holdSeconds` seconds (default `600` in hub UI, `90` in standalone CLI, clamped to `60`–`1800` by the hub).
@@ -209,7 +210,7 @@ Launches local Google Chrome (`channel: "chrome"`, `slowMo: 300` when headed, `1
 ### Step-by-Step Behavior
 1. **Launch:** Opens Google Chrome (falling back to bundled Chromium if `chrome` channel is unavailable).
 2. **Setup & Route Discovery:** Navigates to `https://www.redbus.in/bus-tickets/<from>-to-<to>` (falling back to `https://www.redbus.in/` on timeout) and clicks the `Tomorrow` pill when `--date=Tomorrow`.
-3. **Bus Selection:** Waits for bus listings and glides/clicks `View seats` on the primary bus to open the sleeper/seater deck.
+3. **Time-Aware Bus Selection:** Inspects bus cards, checks each bus's departure time against the current local time via `time-utils.cjs`, skips any bus that has already departed (for `Today`, with a 5-minute cutoff buffer), and clicks `View seats` on the first upcoming bus (throwing an error if all buses for `Today` have already departed).
 4. **Seat Selection:** Finds available berths (`span[aria-label*="availability available"]` / sleeper items not marked `Sold`) and clicks up to the requested berth count.
 5. **Boarding & Dropping Points:** Clicks `Select boarding & dropping points`, selects the matching `input[name^="bp_"]` boarding radio (default `Wageshwar` or first available) and matching `input[name^="dp_"]` dropping radio (default `Chhatrapati Square`, with popular Nagpur fallbacks or first available), and verifies the radio check state in DOM.
 6. **Passenger Details & Lowest-Fare Opt-Outs:** Clicks `Fill passenger details` (or `Passenger Info` tab), enters `+91` phone number and email address, expands `Passenger 1` (and `Passenger 2` if applicable) to fill Name, Age, and Gender, and explicitly opts out of paid add-ons (`"Don't add Free Cancellation"`, `"Don't add Trip Guarantee"`, `"Don't add Travel Insurance"`) before clicking `Proceed to pay`.

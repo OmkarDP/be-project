@@ -15,6 +15,7 @@
 const { chromium } = require('playwright-core');
 const fs = require('fs');
 const path = require('path');
+const { parseTargetDate, isEventTimeUpcoming, findFirstUpcomingIndex } = require('./time-utils.cjs');
 
 const ARTIFACTS_DIR = path.join(__dirname, 'artifacts');
 fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
@@ -53,13 +54,22 @@ function parseArgs() {
 
 async function runAutomation() {
   const config = parseArgs();
+  const now = new Date();
+  const dateCheck = parseTargetDate(config.date, now);
+  if (!dateCheck.valid || dateCheck.isPastDate) {
+    console.error(`❌ Cannot book for past or invalid date "${config.date}": ${dateCheck.reason || 'date has already passed.'}`);
+    process.exitCode = 1;
+    return;
+  }
+
   console.log('====================================================');
   console.log('       BOOKMYSHOW AUTONOMOUS BOOKING RUNNER         ');
   console.log('====================================================');
+  console.log(`🕒 Local Time:  ${now.toLocaleString()}`);
   console.log(`📍 City:        ${config.city}`);
   console.log(`🏛️  Theater:     ${config.theater || 'Any (First Available)'}`);
   console.log(`🎬 Show:        ${config.show}`);
-  console.log(`📅 Date:        ${config.date}`);
+  console.log(`📅 Date:        ${config.date} (${dateCheck.dateKey})`);
   console.log(`💰 Max Price:   ₹${config.maxPrice}`);
   console.log(`💺 Seats:       ${config.seats}`);
   console.log(`📧 Guest Email: ${config.email}`);
@@ -285,16 +295,23 @@ async function runAutomation() {
     await page.waitForSelector('div[role="button"][aria-label*="AM"], div[role="button"][aria-label*="PM"], .ReactVirtualized__Grid__innerScrollContainer > div', { timeout: 15000 }).catch(() => {});
 
     // Select Date
-    console.log(`   Verifying date: "${config.date}"...`);
+    console.log(`   Verifying date: "${config.date}" (${dateCheck.dateKey})...`);
     const dateTabs = page.locator('div[class*="sc-6bpksa-0"], div[class*="hiVcXH"], div[class*="duJGtO"], a[class*="date-details"]');
     const tabCount = await dateTabs.count();
-    if (tabCount > 1 && config.date.toLowerCase() === 'tomorrow') {
+    const targetDayNorm = config.date.toLowerCase();
+    if (tabCount > 2 && (targetDayNorm === 'day after' || targetDayNorm === 'day after tomorrow')) {
+      const dayAfterTab = dateTabs.nth(2);
+      const tabText = (await dayAfterTab.innerText().catch(() => '')).replace(/\n/g, ' ');
+      console.log(`   Selecting Day After tab: [${tabText}]`);
+      await dayAfterTab.click({ force: true }).catch(() => {});
+      await page.waitForTimeout(2500);
+    } else if (tabCount > 1 && targetDayNorm === 'tomorrow') {
       const tomorrowTab = dateTabs.nth(1);
       const tabText = (await tomorrowTab.innerText().catch(() => '')).replace(/\n/g, ' ');
       console.log(`   Selecting Tomorrow tab: [${tabText}]`);
       await tomorrowTab.click({ force: true }).catch(() => {});
       await page.waitForTimeout(2500);
-    } else if (tabCount > 0 && config.date.toLowerCase() === 'today') {
+    } else if (tabCount > 0 && targetDayNorm === 'today') {
       const todayTab = dateTabs.nth(0);
       const tabText = (await todayTab.innerText().catch(() => '')).replace(/\n/g, ' ');
       console.log(`   Selecting Today tab: [${tabText}]`);
@@ -368,12 +385,43 @@ async function runAutomation() {
     });
 
     // ==========================================
-    // STEP 5: FILTER (Locate showtime under maxPrice in Wakad)
+    // STEP 5: FILTER (Locate upcoming showtime under maxPrice in Wakad)
     // ==========================================
-    console.log(`\n[5/8] FILTER: Selecting showtime for theater: "${config.theater || 'Wakad'}" under ₹${config.maxPrice}...`);
+    const checkNow = new Date();
+    console.log(`\n[5/8] FILTER: Selecting upcoming showtime for "${config.theater || 'Wakad'}" on ${dateCheck.dateKey} (current time: ${checkNow.toLocaleTimeString()})...`);
 
     let chosenPill = null;
     let selectedTheaterName = '';
+    let skippedPastCount = 0;
+
+    async function findUpcomingPillIn(scopeLocator, theaterLabel) {
+      const pills = scopeLocator.locator('div[role="button"][aria-label*="AM"], div[role="button"][aria-label*="PM"]');
+      const pillCount = await pills.count();
+      const candidateIndices = [];
+      const candidateLabels = [];
+
+      for (let p = 0; p < pillCount; p++) {
+        const pill = pills.nth(p);
+        if (!(await pill.isVisible().catch(() => false))) continue;
+        const disabled = await pill.getAttribute('aria-disabled').catch(() => null);
+        if (disabled === 'true') continue;
+
+        const rawLabel = (await pill.getAttribute('aria-label').catch(() => '')) || (await pill.innerText().catch(() => ''));
+        const label = rawLabel.trim();
+        const check = isEventTimeUpcoming(label, config.date, checkNow, 5);
+        if (!check.upcoming) {
+          skippedPastCount++;
+          console.log(`   ⏭️ Skipping past/cutoff showtime [${label}] at "${theaterLabel}" (${check.reason})`);
+          continue;
+        }
+        candidateIndices.push(p);
+        candidateLabels.push(label);
+      }
+
+      if (candidateLabels.length === 0) return null;
+      const bestPos = findFirstUpcomingIndex(candidateLabels, config.date, checkNow, 5);
+      return bestPos >= 0 ? pills.nth(candidateIndices[bestPos]) : null;
+    }
 
     const targetTheaterKeywords = (config.theater || 'Wakad').toLowerCase().split(/[,\s]+/).filter(Boolean);
     if ((config.theater || '').toLowerCase().includes('wakad')) {
@@ -387,22 +435,24 @@ async function runAutomation() {
       const rowText = (await row.innerText().catch(() => '')).toLowerCase();
       const isMatch = targetTheaterKeywords.some(kw => rowText.includes(kw));
       if (isMatch) {
-        const rowPill = row.locator('div[role="button"][aria-label*="AM"], div[role="button"][aria-label*="PM"]').first();
-        if (await rowPill.isVisible().catch(() => false)) {
+        const rowTheaterName = (await row.innerText().catch(() => 'Matched Theater')).split('\n')[0];
+        const rowPill = await findUpcomingPillIn(row, rowTheaterName);
+        if (rowPill) {
           chosenPill = rowPill;
-          selectedTheaterName = (await row.innerText()).split('\n')[0];
-          console.log(`   🎯 Matched Wakad/PCMC Cinema: "${selectedTheaterName}"`);
+          selectedTheaterName = rowTheaterName;
+          console.log(`   🎯 Matched upcoming cinema showtime: "${selectedTheaterName}"`);
           break;
         }
       }
     }
 
     if (!chosenPill) {
-      console.log('   Picking first available showtime pill...');
-      const availablePills = page.locator('div[role="button"][aria-label*="AM"], div[role="button"][aria-label*="PM"]');
-      if (await availablePills.count() > 0) {
-        chosenPill = availablePills.first();
+      console.log('   Searching all visible theaters for an upcoming showtime...');
+      chosenPill = await findUpcomingPillIn(page, 'Available Multiplex');
+      if (chosenPill) {
         selectedTheaterName = 'Available Multiplex';
+      } else if (skippedPastCount > 0) {
+        throw new Error(`No upcoming showtimes left for "${config.date}" (${dateCheck.dateKey}) — all ${skippedPastCount} showtimes have already passed as of ${checkNow.toLocaleTimeString()}. Select Tomorrow or Day After.`);
       } else {
         throw new Error('No available showtime pills found on page!');
       }
@@ -596,6 +646,8 @@ async function runAutomation() {
 
     const finalDetails = {
       timestamp: new Date().toISOString(),
+      dateChecked: dateCheck.dateKey,
+      timeCheckedAt: checkNow.toISOString(),
       city: config.city,
       movie: config.show,
       showtime: selectedShowtimeLabel,
@@ -632,6 +684,7 @@ async function runAutomation() {
     var hasError = false;
   } catch (err) {
     hasError = true;
+    process.exitCode = 1;
     console.error('❌ Error during execution:', err.message || err);
     await page.screenshot({ path: path.join(ARTIFACTS_DIR, 'error_state.png') }).catch(() => {});
   } finally {

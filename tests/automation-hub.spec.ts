@@ -1,6 +1,47 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 
+const TEST_PORT = "4100";
+const TEST_BASE_URL = `http://localhost:${TEST_PORT}`;
+
+let serverProcess: ChildProcess | null = null;
+
+async function waitForServer(url: string, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${url}/api/status`);
+      if (res.ok) return;
+    } catch {
+      // Server still starting
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`Timed out waiting for Automation Hub test server at ${url}`);
+}
+
 test.describe("Production Automation Hub", () => {
+  test.beforeAll(async () => {
+    const serverEntry = path.resolve(process.cwd(), "apps/automation-hub/server.ts");
+    const tsxCli = path.resolve(process.cwd(), "node_modules/tsx/dist/cli.mjs");
+
+    serverProcess = spawn(process.execPath, [tsxCli, serverEntry], {
+      cwd: process.cwd(),
+      env: { ...process.env, PORT: TEST_PORT },
+      stdio: "pipe",
+    });
+
+    await waitForServer(TEST_BASE_URL);
+  });
+
+  test.afterAll(async () => {
+    if (serverProcess && !serverProcess.killed) {
+      serverProcess.kill();
+      serverProcess = null;
+    }
+  });
+
   test("renders production-only UI without mock/production mode selector", async ({ page }) => {
     await page.goto("/");
 
@@ -96,6 +137,22 @@ test.describe("Production Automation Hub", () => {
     expect(invalidPlatformRes.status()).toBe(400);
     expect(await invalidPlatformRes.json()).toEqual({
       error: "Invalid platform. Must be 'bookmyshow' or 'redbus'.",
+    });
+
+    const pastDateBmsRes = await request.post("/api/run", {
+      data: { platform: "bookmyshow", params: { date: "2020-01-01" } },
+    });
+    expect(pastDateBmsRes.status()).toBe(400);
+    expect(await pastDateBmsRes.json()).toEqual({
+      error: "Selected date has already passed or is invalid. Choose Today or a future date.",
+    });
+
+    const pastDateRedBusRes = await request.post("/api/run", {
+      data: { platform: "redbus", params: { travelDate: "Yesterday" } },
+    });
+    expect(pastDateRedBusRes.status()).toBe(400);
+    expect(await pastDateRedBusRes.json()).toEqual({
+      error: "Selected date has already passed or is invalid. Choose Today or a future date.",
     });
   });
 });

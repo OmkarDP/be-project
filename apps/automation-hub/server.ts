@@ -1,4 +1,4 @@
-import http from "node:http";
+  import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
@@ -16,7 +16,14 @@ const wss = new WebSocketServer({ server, path: "/ws" });
 
 app.use(cors());
 app.use(express.json());
-app.use(express.static(path.join(__dirname, "public")));
+app.use(
+  express.static(path.join(__dirname, "public"), {
+    etag: false,
+    setHeaders: (res) => {
+      res.setHeader("Cache-Control", "no-store");
+    },
+  })
+);
 
 const clients = new Set<WebSocket>();
 
@@ -51,7 +58,7 @@ app.post("/api/run", async (req, res) => {
     return res.status(409).json({ error: "Another automation is currently running. Please wait." });
   }
 
-  const resolved = resolveRunRequest({ platform: rawPlatform });
+  const resolved = resolveRunRequest({ platform: rawPlatform, params });
   if ("error" in resolved) {
     return res.status(resolved.status).json({ error: resolved.error });
   }
