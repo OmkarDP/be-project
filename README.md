@@ -18,6 +18,7 @@ A centralized, form-driven browser automation platform built with **Node.js**, *
 - [Generated Runtime Artifacts](#generated-runtime-artifacts)
 - [Prerequisites & Setup](#prerequisites--setup)
 - [Running the Application & Direct CLI](#running-the-application--direct-cli)
+- [Screenshots & Visual Walkthrough](#screenshots--visual-walkthrough)
 - [Testing & Code Quality](#testing--code-quality)
 - [Troubleshooting & Operational Notes](#troubleshooting--operational-notes)
 
@@ -61,14 +62,15 @@ A centralized, form-driven browser automation platform built with **Node.js**, *
 ├── apps/
 │   └── automation-hub/
 │       ├── public/
-│       │   ├── index.html              # Glassmorphic dashboard: platform tabs, forms, target pill, log terminal
-│       │   ├── app.js                  # Form validation, platform switching, /api/run fetch, /ws client
-│       │   └── style.css               # Dark theme UI styles, responsive layout, terminal log colors
+│       │   ├── index.html              # Dashboard UI: header badges, platform switcher, forms, target chip, console
+│       │   ├── app.js                  # Form validation, past-date guard, platform switching, /api/run, /ws client
+│       │   └── style.css               # Dark-mode layout, custom select chevrons, toggle switch, terminal colors
 │       ├── production-runner.ts        # Alias mapping, CLI arg builders, child_process spawner, artifact reader
-│       ├── production-runner.test.ts   # Vitest unit tests for buildRedBusArgs & buildBookMyShowArgs
-│       ├── run-dispatch.ts             # Platform validation (isValidPlatform, resolveRunRequest)
-│       ├── run-dispatch.test.ts        # Vitest unit tests for request validation
-│       ├── server.ts                   # Express HTTP server, static hosting, /api/status, /api/run, WS /ws
+│       ├── production-runner.test.ts   # Vitest unit tests for arg builders & runner startup/time-awareness guard
+│       ├── run-dispatch.ts             # Platform & date validation (isValidPlatform, resolveRunRequest)
+│       ├── run-dispatch.test.ts        # Vitest unit tests for platform & past-date dispatch validation
+│       ├── time-utils.test.ts          # Vitest unit tests for date/time parsing and cutoff checks
+│       ├── server.ts                   # Express HTTP server (no-store static), /api/status, /api/run, WS /ws
 │       ├── package.json                # Workspace package scripts (dev, start, typecheck, build)
 │       └── tsconfig.json               # Extends ../../tsconfig.base.json for typechecking
 ├── playwright/
@@ -77,13 +79,15 @@ A centralized, form-driven browser automation platform built with **Node.js**, *
 │       ├── redbus.cjs                  # Standalone CommonJS Playwright runner for redbus.in
 │       ├── time-utils.cjs              # Shared time-awareness helpers (rejects past dates & passed showtimes/departures)
 │       └── artifacts/                  # Runtime JSON summaries & screenshots (created at runtime, gitignored)
+├── report-screenshots/                 # High-resolution (1440x900) UI & live-flow screenshots for reports
 ├── tests/
-│   └── automation-hub.spec.ts          # Playwright E2E tests against http://localhost:4000
+│   └── automation-hub.spec.ts          # Playwright E2E tests (runs isolated server on port 4100)
+├── AI_PROJECT_CONTEXT.md               # Comprehensive project context file for AI reports & planning
 ├── .gitignore                          # Ignores node_modules, dist, test-results, playwright/runners/artifacts/
 ├── .prettierrc                         # Prettier formatting rules
 ├── eslint.config.js                    # ESLint flat config for TS + hub frontend JS
 ├── package.json                        # Root workspace scripts and shared dependencies (express, ws, playwright-core)
-├── playwright.config.ts                # Playwright test runner config (auto-starts pnpm run dev:hub)
+├── playwright.config.ts                # Playwright test runner config (Chromium Desktop)
 ├── pnpm-lock.yaml                      # Locked dependency graph
 ├── pnpm-workspace.yaml                 # Declares apps/* workspace packages
 ├── tsconfig.base.json                  # Strict ES2022 / ESNext base TypeScript configuration
@@ -161,14 +165,15 @@ Triggers a live automation job.
 
 ## Frontend Dashboard (`apps/automation-hub/public`)
 
-- **Platform Tabs (`#tabBMS`, `#tabRedBus`)**: Switches active form (`#formBMS` / `#formRedBus`) and updates `#targetPill` between `https://in.bookmyshow.com` and `https://www.redbus.in`. Platform tabs are locked (`disabled`) while a job is running.
+- **Platform Switcher (`#tabBMS`, `#tabRedBus`)**: Segmented switcher that toggles the active form (`#formBMS` / `#formRedBus`) and updates `#targetPill` in the panel header between `https://in.bookmyshow.com` and `https://www.redbus.in`. Switcher buttons are disabled while a run is active.
 - **Validation Rules (`buildParams()` in `app.js`)**:
   - **Email**: `/^[^\s@]+@[^\s@]+\.[^\s@]+$/`
   - **Indian Mobile**: `/^[6-9]\d{9}$/` (10 digits starting with 6–9)
+  - **Time-Aware Date Check (`isPastDateInput`)**: Rejects `"Yesterday"` or calendar dates strictly earlier than today.
   - **BookMyShow**: Non-empty city, movie title, theater, date; integer `ticketCount` in `1..20`; numeric `maxPrice >= 50`; integer `payWindowSeconds` in `60..1800`.
   - **RedBus**: Non-empty source and destination that differ case-insensitively; non-empty travel date, passenger name, and gender; integer `age` in `1..120`.
-- **Keyboard Shortcut**: Pressing `Enter` inside any `<input>` or `<select>` within the active form submits the automation (unless `Shift` is held or IME composition is active).
-- **Console Panel**: Displays timestamped color-coded logs (`info`, `success`, `warn`, `error`) and provides a **Clear** button (`#btnClearLogs`).
+- **Keyboard Shortcut & Controls**: Pressing `Enter` inside any `<input>` or `<select>` within the active form submits the automation (unless `Shift` is held or IME composition is active). Includes a pill toggle switch (`#headedCheckbox`) for keeping Chrome visible.
+- **Execution Console**: Displays high-contrast, timestamped color-coded logs (`info`, `success`, `warn`, `error`) and provides a **Clear** button (`#btnClearLogs`). Static assets are served with `Cache-Control: no-store` so browsers never run stale frontend scripts after a server restart.
 
 ---
 
@@ -205,16 +210,16 @@ Launches local Google Chrome (`channel: "chrome"`, `slowMo: 250` when headed, `1
 
 ## RedBus Live Pipeline (`playwright/runners/redbus.cjs`)
 
-Launches local Google Chrome (`channel: "chrome"`, `slowMo: 300` when headed, `1366x768` viewport, `--disable-blink-features=AutomationControlled`, `--start-maximized`) and injects a red glowing cursor follower with click ripples.
+Launches local Google Chrome (`channel: "chrome"`, `slowMo: 250` when headed, `1366x768` viewport, `--disable-blink-features=AutomationControlled`, `--start-maximized`) and injects a red glowing cursor follower with click ripples.
 
 ### Step-by-Step Behavior
-1. **Launch:** Opens Google Chrome (falling back to bundled Chromium if `chrome` channel is unavailable).
-2. **Setup & Route Discovery:** Navigates to `https://www.redbus.in/bus-tickets/<from>-to-<to>` (falling back to `https://www.redbus.in/` on timeout) and clicks the `Tomorrow` pill when `--date=Tomorrow`.
-3. **Time-Aware Bus Selection:** Inspects bus cards, checks each bus's departure time against the current local time via `time-utils.cjs`, skips any bus that has already departed (for `Today`, with a 5-minute cutoff buffer), and clicks `View seats` on the first upcoming bus (throwing an error if all buses for `Today` have already departed).
-4. **Seat Selection:** Finds available berths (`span[aria-label*="availability available"]` / sleeper items not marked `Sold`) and clicks up to the requested berth count.
-5. **Boarding & Dropping Points:** Clicks `Select boarding & dropping points`, selects the matching `input[name^="bp_"]` boarding radio (default `Wageshwar` or first available) and matching `input[name^="dp_"]` dropping radio (default `Chhatrapati Square`, with popular Nagpur fallbacks or first available), and verifies the radio check state in DOM.
-6. **Passenger Details & Lowest-Fare Opt-Outs:** Clicks `Fill passenger details` (or `Passenger Info` tab), enters `+91` phone number and email address, expands `Passenger 1` (and `Passenger 2` if applicable) to fill Name, Age, and Gender, and explicitly opts out of paid add-ons (`"Don't add Free Cancellation"`, `"Don't add Trip Guarantee"`, `"Don't add Travel Insurance"`) before clicking `Proceed to pay`.
-7. **Payment Gateway Staging (Safe Halt):** Captures the live page URL and visible payable fare into `playwright/runners/artifacts/redbus_booking_summary.json` and keeps Chrome open for **90 seconds** in headed mode so you can review and complete payment manually.
+1. **Launch & Date Guard:** Validates `--date` via `time-utils.cjs` (exits with code `1` on past/invalid dates) and opens Google Chrome (falling back to bundled Chromium if `chrome` channel is unavailable).
+2. **Setup & Route Discovery:** Formats the target date into `DD-MMM-YYYY` (`formatRedBusDateParam`) and navigates directly to `https://www.redbus.in/bus-tickets/<from>-to-<to>?fromCityName=...&toCityName=...&onward=<DD-MMM-YYYY>&doj=<DD-MMM-YYYY>` (confirming `Today`/`Tomorrow` pill if needed).
+3. **Time-Aware Bus Selection:** Scans `li[class*="tupleWrapper"]` bus cards, reads operator and `Departs HH:MM` from `aria-label`/card text, skips departed buses via `isEventTimeUpcoming(..., 5)`, and clicks `button[class*="viewSeatsBtn"]` (`View seats`) on the first upcoming bus (throwing an error if all buses for `Today` have departed).
+4. **Overlay Dismissal & Seat Selection:** Waits for `#seat-canvas-wrapper`, closes the `"Login to get exciting offers"` bottom-sheet overlay if present (`[class*="bottomSheetOverlay"] button[aria-label="Close"]`), matches any requested seat IDs first, and clicks available unselected berths (`[role="button"][aria-label*="availability available"][aria-pressed="false"]`).
+5. **Boarding & Dropping Points:** Clicks `Select boarding & dropping points`, matches `input[name^="bp_"]` (default `Wageshwar` or first) and `input[name^="dp_"]` (default `Chhatrapati Square`, Nagpur fallbacks, or first), captures the point label, and clicks the visible `+ label` / `bpdp` row.
+6. **Passenger Details, Add-On Opt-Outs & Checkout:** Fills phone (`input[name="Phone"]`), email, Passenger 1 (and Passenger 2 if 2+ seats) Name/Age/Gender, clicks all `/Don['’]t add/i` opt-outs (Free Cancellation, Trip Guarantee, Travel Insurance), and clicks `Continue booking` (or `Proceed to pay`).
+7. **Payment Gateway Staging (Safe Halt):** Waits for `https://www.redbus.in/paymentDetails`, scrapes the live payable total, writes `artifacts/redbus_booking_summary.json` and `artifacts/redbus_payment_summary.png`, and keeps Chrome open for **90 seconds** in headed mode so you can review and complete payment manually.
 
 ### Parameters & CLI Flags
 
@@ -231,7 +236,8 @@ Launches local Google Chrome (`channel: "chrome"`, `slowMo: 300` when headed, `1
 | Boarding Point *(runner/API)* | `boarding` | `--boarding=` | `Wageshwar` |
 | Dropping Point *(runner/API)* | `dropping` | `--dropping=` | `Chhatrapati Square` |
 | State *(runner/API)* | `state` | `--state=` | `Maharashtra` |
-| Seats *(runner/API)* | `seats` (string or `string[]`) | `--seats=` | `L1,L2` (CLI) / omitted unless passed (Hub) |
+| Operator Filter *(CLI only)* | — | `--operator=` | `""` (any) |
+| Seats *(runner/API)* | `seats` (string or `string[]`) | `--seats=` | Auto first 2 available (omitted unless passed) |
 | Headed Toggle | `headless` | `--headless` | `false` (`headedCheckbox` checked) |
 | Interactive Terminal *(CLI only)* | — | `--interactive` / `-i` | `false` |
 
@@ -243,11 +249,13 @@ All outputs generated by the runners are stored in `playwright/runners/artifacts
 
 | File | Producer | Contents |
 | :--- | :--- | :--- |
-| `booking_summary.json` | `bookmyshow.cjs` | Timestamp, city, movie, showtime, seats, payable total, payment options, guest contact, final URL, checkout status |
+| `booking_summary.json` | `bookmyshow.cjs` | Timestamp, `dateChecked`, `timeCheckedAt`, city, movie, showtime, seats, payable total, payment options, guest contact, final URL, checkout status |
 | `booking_summary.png` | `bookmyshow.cjs` | Screenshot of the BookMyShow final payment page |
 | `extracted_theaters.json` | `bookmyshow.cjs` | Scraped list of theaters and showtime pills for the selected movie/date |
 | `error_state.png` | `bookmyshow.cjs` | Screenshot captured on unexpected runtime failure |
-| `redbus_booking_summary.json` | `redbus.cjs` | Session ID, timestamp, route, boarding/dropping points, seats, passenger details, extracted fare, final URL, status |
+| `redbus_booking_summary.json` | `redbus.cjs` | Session ID, timestamp, `dateChecked`, `timeCheckedAt`, bus operator, `departureTime`, route, boarding/dropping points, seats, passenger details, live fare, final URL, status |
+| `redbus_payment_summary.png` | `redbus.cjs` | Screenshot of the RedBus live `/paymentDetails` page |
+| `redbus_error_state.png` | `redbus.cjs` | Screenshot captured on unexpected runtime failure |
 
 ---
 
@@ -290,6 +298,26 @@ node playwright/runners/redbus.cjs --interactive
 
 ---
 
+## Screenshots & Visual Walkthrough
+
+High-resolution (`1440×900`) screenshots of the dashboard and live booking stages are stored in [`report-screenshots/`](report-screenshots/):
+
+| Screen | Preview | File |
+| :--- | :--- | :--- |
+| Hub Dashboard (BookMyShow) | Cleaned two-column layout with target chip & WebSocket console | [`01_hub_bookmyshow.png`](report-screenshots/01_hub_bookmyshow.png) |
+| Hub Dashboard (RedBus) | RedBus form configuration & live target URL | [`02_hub_redbus.png`](report-screenshots/02_hub_redbus.png) |
+| Client-Side Validation | Validation error feedback in Execution Console | [`03_hub_validation_console.png`](report-screenshots/03_hub_validation_console.png) |
+| RedBus Route Search | Live bus list for `Pune → Nagpur` | [`04_redbus_bus_list.png`](report-screenshots/04_redbus_bus_list.png) |
+| RedBus Seat Selection | Sleeper deck with 2 berths selected | [`05_redbus_seat_selection.png`](report-screenshots/05_redbus_seat_selection.png) |
+| RedBus Boarding & Dropping | Boarding & dropping point selection screen | [`06_redbus_boarding_dropping.png`](report-screenshots/06_redbus_boarding_dropping.png) |
+| RedBus Passenger & Opt-Outs | Passenger details & add-on opt-out (`Don't add Travel Insurance`) | [`07_redbus_passenger_details.png`](report-screenshots/07_redbus_passenger_details.png) |
+| RedBus Payment Gateway | Final checkout screen (`/paymentDetails`) paused for manual payment | [`08_redbus_payment_page.png`](report-screenshots/08_redbus_payment_page.png) |
+| BookMyShow Movies (Pune) | Live movie discovery page | [`09_bookmyshow_movies_pune.png`](report-screenshots/09_bookmyshow_movies_pune.png) |
+| BookMyShow Showtimes | Multiplex & showtime selection screen | [`10_bookmyshow_showtimes.png`](report-screenshots/10_bookmyshow_showtimes.png) |
+| BookMyShow Seat Layout | Konva canvas cinema seat grid | [`11_bookmyshow_seat_layout.png`](report-screenshots/11_bookmyshow_seat_layout.png) |
+
+---
+
 ## Testing & Code Quality
 
 | Command | Scope & Details |
@@ -297,8 +325,8 @@ node playwright/runners/redbus.cjs --interactive
 | `pnpm typecheck` | Runs `tsc --noEmit` across workspace packages (`apps/automation-hub`) |
 | `pnpm build` | Runs `pnpm -r build` (type-checks `apps/automation-hub`) |
 | `pnpm lint` | Runs ESLint across TypeScript files and `apps/automation-hub/public/**/*.js` |
-| `pnpm test:unit` | Runs Vitest (`apps/automation-hub/run-dispatch.test.ts` and `apps/automation-hub/production-runner.test.ts`) |
-| `pnpm test:e2e` | Starts `pnpm run dev:hub` via `playwright.config.ts` and runs `tests/automation-hub.spec.ts` (UI rendering, tab switching, client-side validation, confirmation-cancel/clear logs, `/api/status`, `/api/run` 400 validation) |
+| `pnpm test:unit` | Runs Vitest across 3 files (14 tests): `time-utils.test.ts`, `run-dispatch.test.ts`, and `production-runner.test.ts` |
+| `pnpm test:e2e` | Spawns an isolated Automation Hub server on port `4100` and runs 5 Playwright E2E tests in `tests/automation-hub.spec.ts` |
 | `pnpm test` | Runs `pnpm test:unit && pnpm test:e2e` |
 | `pnpm format` | Formats repository files using `.prettierrc` |
 
