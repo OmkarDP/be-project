@@ -3,6 +3,7 @@ dist/
 .playwright/
 playwright-report/
 test-results/
+playwright/runners/artifacts/
 *.log
 .env
 .DS_Store

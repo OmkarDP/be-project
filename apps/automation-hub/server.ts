@@ -4,8 +4,8 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import cors from "cors";
 import { WebSocketServer, WebSocket } from "ws";
-import { runBookMyShowAutomation } from "../../playwright/automation/bookmyshow.js";
-import { runRedBusAutomation } from "../../playwright/automation/redbus.js";
+import { runRedBusProduction, runBookMyShowProduction } from "./production-runner.js";
+import { resolveRunRequest } from "./run-dispatch.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,7 +29,7 @@ wss.on("connection", (ws) => {
   });
 });
 
-function broadcast(data: any) {
+function broadcast(data: Record<string, unknown>) {
   const payload = JSON.stringify(data);
   for (const client of clients) {
     if (client.readyState === WebSocket.OPEN) {
@@ -40,20 +40,22 @@ function broadcast(data: any) {
 
 let isRunning = false;
 
-app.get("/api/status", (req, res) => {
+app.get("/api/status", (_req, res) => {
   res.json({ status: "ok", running: isRunning });
 });
 
 app.post("/api/run", async (req, res) => {
-  const { platform, params } = req.body;
+  const { platform: rawPlatform, params } = req.body ?? {};
 
   if (isRunning) {
     return res.status(409).json({ error: "Another automation is currently running. Please wait." });
   }
 
-  if (platform !== "bookmyshow" && platform !== "redbus") {
-    return res.status(400).json({ error: "Invalid platform. Must be 'bookmyshow' or 'redbus'." });
+  const resolved = resolveRunRequest({ platform: rawPlatform });
+  if ("error" in resolved) {
+    return res.status(resolved.status).json({ error: resolved.error });
   }
+  const { platform } = resolved;
 
   isRunning = true;
   broadcast({
@@ -78,32 +80,26 @@ app.post("/api/run", async (req, res) => {
   };
 
   try {
-    if (platform === "bookmyshow") {
-      const result = await runBookMyShowAutomation(params || {}, onLog);
-      broadcast({
-        type: "finish",
-        platform,
-        status: "success",
-        timestamp: new Date().toLocaleTimeString(),
-        result,
-      });
-    } else if (platform === "redbus") {
-      const result = await runRedBusAutomation(params || {}, onLog);
-      broadcast({
-        type: "finish",
-        platform,
-        status: "success",
-        timestamp: new Date().toLocaleTimeString(),
-        result,
-      });
-    }
-  } catch (err: any) {
+    const result =
+      platform === "bookmyshow"
+        ? await runBookMyShowProduction(params || {}, onLog)
+        : await runRedBusProduction(params || {}, onLog);
+
+    broadcast({
+      type: "finish",
+      platform,
+      status: "success",
+      timestamp: new Date().toLocaleTimeString(),
+      result,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
     broadcast({
       type: "finish",
       platform,
       status: "error",
       timestamp: new Date().toLocaleTimeString(),
-      error: err.message,
+      error: message,
     });
   } finally {
     isRunning = false;

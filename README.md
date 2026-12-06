@@ -1,134 +1,311 @@
-# ⚡ Agentic Booking Platform — Phase 1 Multi-Platform Automation Hub
+# Agentic Booking — Live Multi-Platform Browser Automation Hub
 
-[![Playwright Tests](https://img.shields.io/badge/playwright-v1.49-green.svg)](https://playwright.dev/)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-blue.svg)](https://nodejs.org/)
-[![pnpm](https://img.shields.io/badge/pnpm-v12-orange.svg)](https://pnpm.io/)
-[![Status](https://img.shields.io/badge/phase_1-complete-brightgreen.svg)](#)
+A centralized, form-driven browser automation platform built with **Node.js**, **Express**, **WebSockets (`ws`)**, and **Playwright (`playwright-core`)**. It provides a web dashboard (`http://localhost:4000`) to configure, launch, and monitor live **Google Chrome** booking workflows on **BookMyShow** (`https://in.bookmyshow.com`) and **RedBus** (`https://www.redbus.in`).
 
-A centralized, form-driven multi-platform browser automation system powered by **Playwright**, featuring real-time visual mouse animations, dummy UPI QR code payments with real human user validation, and live ticket downloads.
+> **Human-in-the-Loop Payment Safety:** Both automation pipelines execute up to the live checkout / payment gateway page and **stop before any payment is made**. Chrome remains open for a configurable window so the user can inspect the selected seats and fare, handle any manual verification or CAPTCHA, and complete payment themselves.
 
 ---
 
-## 🤖 Context for AI Assistants & LLM Agents
+## Table of Contents
 
-> This section provides full architectural and domain context for LLMs, coding agents (Cursor, Copilot, Antigravity, Claude, etc.), and future NLP pipelines building upon this codebase.
-
-### Project Mission & High-Level Objective
-The end goal of this project is to build an **autonomous agentic travel and entertainment concierge**. A user provides a natural language query (e.g. *"Book two tickets for Neon in Pune tomorrow"* or *"Find a bus from Lucknow to Faizabad on Nov 15th for Omkar"*), and an AI model classifies the intent, extracts structured parameters, and automates the multi-step browser booking journey end-to-end on target platforms.
-
-### Project Roadmap & Phases
-- **Phase 1 (Completed & Current Codebase)**:
-  - Manual platform selection via a centralized dashboard (`http://localhost:4000`).
-  - Strict parameter forms with immediate trigger via `Enter` key or button.
-  - Deterministic Playwright runners for **BookMyShow** (`:3003`) and **RedBus** (`:3002`).
-  - IRCTC mock (`:3001`) is intentionally kept paused during Phase 1.
-  - Visible virtual mouse pointer animation (`installVirtualCursor`) with smooth movement and click ripples.
-  - Interactive payment checkpoint: Virtual mouse pauses on the payment page showing a dummy UPI QR Code; the **real human user** clicks `Payment Successful` or `Payment Failed`, steering the next steps.
-  - Ticket confirmation screen stays open for 120 seconds for user inspection & print/download.
-- **Phase 2 (Upcoming)**:
-  - Natural Language Processing (NLP) prompt listener on the dashboard.
-  - Few-shot intent classification (BookMyShow vs. RedBus vs. IRCTC).
-  - Entity extraction (origin, destination, travel dates, passenger details, seat category).
-  - Direct parameter mapping to the Phase 1 Playwright runner functions.
-- **Phase 3**:
-  - Live external platform adaptation, captcha resolution hooks, and real-time payment gateway webhooks.
-
-### Key Monorepo Packages & Services
-1. **`apps/automation-hub`** (`http://localhost:4000`):
-   - Express server (`server.ts`) + WebSockets (`ws`).
-   - Serves the glassmorphic frontend UI from `public/`.
-   - Endpoint `POST /api/run` receives `{ platform: "bookmyshow" | "redbus", params: { ... } }` and streams progress back over WebSocket.
-2. **`apps/mock-bookmyshow`** (`http://localhost:3003`):
-   - Vite + React + Express server (`server/index.ts`).
-   - In-memory movies, cinemas, showtimes, seat layout with lock/hold API (`server/inventory.ts`).
-3. **`apps/mock-redbus`** (`http://localhost:3002`):
-   - Cloned Create-React-App frontend (`front-end-redbus/`).
-   - Network API mocked via Playwright network interceptors (`page.route("**/v1/api/**")`).
-   - Redux store probe injected into window (`installStoreProbe`) to bypass dead Heroku/Google OAuth backends.
-4. **`playwright/automation/`**:
-   - `bookmyshow.ts`: Parametrized BookMyShow execution pipeline.
-   - `redbus.ts`: Parametrized RedBus execution pipeline.
-5. **`playwright/helpers/`**:
-   - `virtualCursor.ts`: Injects glowing animated SVG cursor with realistic human typing delays (`humanClick`, `humanType`).
-   - `redbus.ts`: Network route mocks, demo customer fixtures, and store dispatcher.
-   - `urls.ts`: Port dictionary (`3001`: IRCTC, `3002`: RedBus, `3003`: BookMyShow).
+- [System Architecture](#system-architecture)
+- [Project Structure](#project-structure)
+- [How Execution Works End-to-End](#how-execution-works-end-to-end)
+- [Backend Server, API & WebSocket Protocol](#backend-server-api--websocket-protocol)
+- [Frontend Dashboard (`apps/automation-hub/public`)](#frontend-dashboard-appsautomation-hubpublic)
+- [BookMyShow Live Pipeline (`playwright/runners/bookmyshow.cjs`)](#bookmyshow-live-pipeline-playwrightrunnersbookmyshowcjs)
+- [RedBus Live Pipeline (`playwright/runners/redbus.cjs`)](#redbus-live-pipeline-playwrightrunnersredbuscjs)
+- [Generated Runtime Artifacts](#generated-runtime-artifacts)
+- [Prerequisites & Setup](#prerequisites--setup)
+- [Running the Application & Direct CLI](#running-the-application--direct-cli)
+- [Testing & Code Quality](#testing--code-quality)
+- [Troubleshooting & Operational Notes](#troubleshooting--operational-notes)
 
 ---
 
-> ## ⚡ Quick Start: How to Run the Project
->
-> Follow these steps to start all mock platforms and the **Playwright Automation Hub**:
->
-> ### 1. Install Dependencies
-> ```bash
-> pnpm install
-> ```
->
-> ### 2. Start the 3 Servers (in 3 separate terminals)
->
-> - **Terminal 1: BookMyShow Mock (:3003)**
->   ```bash
->   pnpm run dev:bookmyshow
->   ```
->   *Direct URL: [http://localhost:3003](http://localhost:3003)*
->
-> - **Terminal 2: RedBus Mock (:3002)**
->   ```bash
->   pnpm run dev:redbus
->   ```
->   *Direct URL: [http://localhost:3002](http://localhost:3002)*
->
-> - **Terminal 3: Automation Hub Dashboard (:4000)**
->   ```bash
->   pnpm run dev:hub
->   ```
->   *Direct URL: [http://localhost:4000](http://localhost:4000)*
->
-> > **Note on `EADDRINUSE`:** If you see *"address already in use"*, the server is already active in a background terminal. You can directly access [http://localhost:4000](http://localhost:4000).
->
-> ---
->
-> ### 3. Open the Automation Hub
-> Open **[http://localhost:4000](http://localhost:4000)** in your browser.
->
-> ### 4. Run the Visible Browser Automation
-> 1. Select target platform: **BookMyShow** or **RedBus**.
-> 2. Fill the booking parameters (or use default values).
-> 3. Keep **"Show Browser Window (Headed Mode)"** checked.
-> 4. Hit **`Enter` ↵** or click **"Execute Playwright Automation"**.
->
-> ### 5. What Happens During Execution
-> - **🖥️ Foreground Window**: A maximized Chromium browser window pops up directly in front of your eyes (`chromium.launchPersistentContext`).
-> - **🖱️ Glowing Red Virtual Cursor**: An animated red mouse pointer glides smoothly across the screen, triggers visual click ripples, and types out characters with realistic human cadence.
-> - **📱 Dummy UPI QR Code**: Once seats are picked and details entered, the browser navigates to the payment screen with a dummy UPI QR code with dynamic booking fare.
-> - **👤 Real Human User Decision (Virtual Mouse Pauses)**:
->   The virtual mouse **stops** and waits for **YOU** (the real user) to click:
->   - **`✅ Payment Successful`** ➡️ Validates the transaction and generates the official confirmed ticket.
->   - **`❌ Payment Failed / Cancel`** ➡️ Cancels transaction and presents failure state.
-> - **🎟️ Real-Time Ticket Download & Inspection**:
->   - The browser window **does NOT close immediately**. It stays open for **2 full minutes (120s)**.
->   - You can review the booking ID, travel dates, seats, and click **`📥 Download / Print Ticket`** in real time!
+## System Architecture
+
+```text
++-------------------------------------------------------------------+
+|  Browser UI (http://localhost:4000)                               |
+|  apps/automation-hub/public/ (index.html, app.js, style.css)      |
+|   - Platform selector (BookMyShow / RedBus)                       |
+|   - Parameter forms + client-side validation + confirm() guard    |
+|   - Live WebSocket console (/ws)                                  |
++-------------------------------+-----------------------------------+
+                                | HTTP POST /api/run & WS /ws
+                                v
++-------------------------------------------------------------------+
+|  Automation Hub Server (apps/automation-hub/server.ts)            |
+|   - Validates platform via run-dispatch.ts (resolveRunRequest)    |
+|   - Enforces single-job lock (isRunning -> HTTP 409 if busy)      |
+|   - Broadcasts start / log / finish events to all WS clients      |
+|   - Dispatches via production-runner.ts                           |
++-------------------------------+-----------------------------------+
+                                | child_process.spawn(node, [...args])
+                                v
++-------------------------------------------------------------------+
+|  Live Playwright Runners (playwright/runners/*.cjs)               |
+|   - bookmyshow.cjs -> https://in.bookmyshow.com (8-step flow)     |
+|   - redbus.cjs     -> https://www.redbus.in     (7-step flow)     |
+|   - Launches local Google Chrome (channel: "chrome")              |
+|   - Saves JSON summaries & screenshots to playwright/runners/artifacts/
++-------------------------------------------------------------------+
+```
 
 ---
 
-## 🛠️ Project Structure
+## Project Structure
 
 ```text
 ├── apps/
-│   ├── automation-hub/         # Phase 1 UI Dashboard & Express/WS Server (:4000)
-│   │   ├── public/             # Glassmorphic frontend (index.html, style.css, app.js)
-│   │   └── server.ts           # Runner trigger endpoint & WebSocket log stream
-│   ├── mock-bookmyshow/        # Vite + Express movie booking mock app (:3003)
-│   │   ├── server/             # Express API (inventory, showtimes, seats, holds)
-│   │   └── src/pages/          # PaymentPage (QR code) & ConfirmationPage
-│   ├── mock-redbus/            # Create-React-App bus booking mock app (:3002)
-│   │   └── front-end-redbus/   # RedBus clone with QR code payment & MyTrips
-│   └── mock-irctc/             # Train booking mock app (reserved for Phase 2)
+│   └── automation-hub/
+│       ├── public/
+│       │   ├── index.html              # Glassmorphic dashboard: platform tabs, forms, target pill, log terminal
+│       │   ├── app.js                  # Form validation, platform switching, /api/run fetch, /ws client
+│       │   └── style.css               # Dark theme UI styles, responsive layout, terminal log colors
+│       ├── production-runner.ts        # Alias mapping, CLI arg builders, child_process spawner, artifact reader
+│       ├── production-runner.test.ts   # Vitest unit tests for buildRedBusArgs & buildBookMyShowArgs
+│       ├── run-dispatch.ts             # Platform validation (isValidPlatform, resolveRunRequest)
+│       ├── run-dispatch.test.ts        # Vitest unit tests for request validation
+│       ├── server.ts                   # Express HTTP server, static hosting, /api/status, /api/run, WS /ws
+│       ├── package.json                # Workspace package scripts (dev, start, typecheck, build)
+│       └── tsconfig.json               # Extends ../../tsconfig.base.json for typechecking
 ├── playwright/
-│   ├── automation/             # Production automation pipelines (BMS & RedBus)
-│   ├── helpers/                # Virtual cursor, store probes, and URL helpers
-│   └── fixtures/               # Test fixtures and shared mocks
-├── tests/                      # Playwright test specs
-├── docs/                       # Project workflows and documentation
-└── package.json                # Workspace configuration and scripts
+│   └── runners/
+│       ├── bookmyshow.cjs              # Standalone CommonJS Playwright runner for in.bookmyshow.com
+│       ├── redbus.cjs                  # Standalone CommonJS Playwright runner for redbus.in
+│       └── artifacts/                  # Runtime JSON summaries & screenshots (created at runtime, gitignored)
+├── tests/
+│   └── automation-hub.spec.ts          # Playwright E2E tests against http://localhost:4000
+├── .gitignore                          # Ignores node_modules, dist, test-results, playwright/runners/artifacts/
+├── .prettierrc                         # Prettier formatting rules
+├── eslint.config.js                    # ESLint flat config for TS + hub frontend JS
+├── package.json                        # Root workspace scripts and shared dependencies (express, ws, playwright-core)
+├── playwright.config.ts                # Playwright test runner config (auto-starts pnpm run dev:hub)
+├── pnpm-lock.yaml                      # Locked dependency graph
+├── pnpm-workspace.yaml                 # Declares apps/* workspace packages
+├── tsconfig.base.json                  # Strict ES2022 / ESNext base TypeScript configuration
+├── vitest.config.ts                    # Vitest config (apps/**/*.test.ts in node environment)
+└── README.md
 ```
+
+---
+
+## How Execution Works End-to-End
+
+1. The user starts the hub with `pnpm run dev:hub` and opens `http://localhost:4000`.
+2. On page load, `app.js` opens a WebSocket connection to `ws://localhost:4000/ws` (auto-reconnecting every 2 seconds on close).
+3. The user chooses **BookMyShow** or **RedBus**, fills or adjusts parameters, toggles **Show Browser Window (Headed Mode)**, and either clicks **Execute Playwright Automation** or presses `Enter` inside a form input/select.
+4. `app.js` validates every field in the browser, prompts `window.confirm(...)` to confirm live-site execution, sets the UI into running state, and sends `POST /api/run`.
+5. `server.ts` verifies no other job is currently running (`isRunning`), validates the platform via `resolveRunRequest`, broadcasts a `start` event over WebSocket, and immediately returns `{ ok: true, platform, message: "Automation triggered." }`.
+6. `production-runner.ts` builds CLI arguments (`buildBookMyShowArgs` or `buildRedBusArgs`) and spawns `node playwright/runners/bookmyshow.cjs` or `node playwright/runners/redbus.cjs`.
+7. Every line written to `stdout` / `stderr` by the child script is forwarded in real time to all connected WebSocket clients as `{ type: "log", ... }`.
+8. When the child script exits with code `0`, `production-runner.ts` reads the summary JSON from `playwright/runners/artifacts/`, builds a status message, and `server.ts` broadcasts `{ type: "finish", status: "success", result }`. On non-zero exit or spawn error, it broadcasts `{ type: "finish", status: "error", error }`.
+
+---
+
+## Backend Server, API & WebSocket Protocol
+
+Implemented in [apps/automation-hub/server.ts](apps/automation-hub/server.ts), [apps/automation-hub/run-dispatch.ts](apps/automation-hub/run-dispatch.ts), and [apps/automation-hub/production-runner.ts](apps/automation-hub/production-runner.ts).
+
+### Environment Variables
+- `PORT` — HTTP & WebSocket port for the Automation Hub (defaults to `4000`).
+
+### HTTP Endpoints
+
+#### `GET /api/status`
+Returns server health and whether an automation run is currently in progress:
+```json
+{ "status": "ok", "running": false }
+```
+
+#### `POST /api/run`
+Triggers a live automation job.
+
+**Request Body:**
+```json
+{
+  "platform": "bookmyshow",
+  "params": {
+    "city": "Pune",
+    "movieQuery": "Namit Malhotra's Ramayana",
+    "theater": "Wakad",
+    "date": "Today",
+    "maxPrice": 400,
+    "ticketCount": 2,
+    "payWindowSeconds": 600,
+    "email": "guest.booking@gmail.com",
+    "mobile": "9820198201",
+    "headless": false
+  }
+}
+```
+
+**Responses:**
+- `200 OK`: `{ "ok": true, "platform": "bookmyshow", "message": "Automation triggered." }`
+- `400 Bad Request`: `{ "error": "Invalid platform. Must be 'bookmyshow' or 'redbus'." }` (from `resolveRunRequest`)
+- `409 Conflict`: `{ "error": "Another automation is currently running. Please wait." }` (when `isRunning` is `true`)
+
+### WebSocket Events (`ws://<host>/ws`)
+
+| Event `type` | Payload Fields | Description |
+| :--- | :--- | :--- |
+| `connected` | `message` | Sent immediately when a client connects |
+| `start` | `platform`, `timestamp`, `message` | Sent when an automation run begins |
+| `log` | `platform`, `level` (`info` \| `success` \| `warn` \| `error`), `timestamp`, `text` | Streamed line-by-line from runner `stdout`/`stderr` |
+| `finish` | `platform`, `status` (`success` \| `error`), `timestamp`, `result` or `error` | Sent when the child runner exits |
+
+---
+
+## Frontend Dashboard (`apps/automation-hub/public`)
+
+- **Platform Tabs (`#tabBMS`, `#tabRedBus`)**: Switches active form (`#formBMS` / `#formRedBus`) and updates `#targetPill` between `https://in.bookmyshow.com` and `https://www.redbus.in`. Platform tabs are locked (`disabled`) while a job is running.
+- **Validation Rules (`buildParams()` in `app.js`)**:
+  - **Email**: `/^[^\s@]+@[^\s@]+\.[^\s@]+$/`
+  - **Indian Mobile**: `/^[6-9]\d{9}$/` (10 digits starting with 6–9)
+  - **BookMyShow**: Non-empty city, movie title, theater, date; integer `ticketCount` in `1..20`; numeric `maxPrice >= 50`; integer `payWindowSeconds` in `60..1800`.
+  - **RedBus**: Non-empty source and destination that differ case-insensitively; non-empty travel date, passenger name, and gender; integer `age` in `1..120`.
+- **Keyboard Shortcut**: Pressing `Enter` inside any `<input>` or `<select>` within the active form submits the automation (unless `Shift` is held or IME composition is active).
+- **Console Panel**: Displays timestamped color-coded logs (`info`, `success`, `warn`, `error`) and provides a **Clear** button (`#btnClearLogs`).
+
+---
+
+## BookMyShow Live Pipeline (`playwright/runners/bookmyshow.cjs`)
+
+Launches local Google Chrome (`channel: "chrome"`, `slowMo: 250` when headed, `1366x768` viewport, `--disable-blink-features=AutomationControlled`, `--start-maximized`) and injects a red pointer cursor with click-ripple feedback.
+
+### Step-by-Step Behavior
+1. **Setup (City Selection):** Navigates to `https://in.bookmyshow.com/explore/home/<city-slug>`. If the city selection modal appears (`input[placeholder*="Search for your city"]`), types the city and picks the matching city entry.
+2. **Search (Movie Lookup):** Opens the BookMyShow search bar, types the movie query, strips stop words (`the`, `a`, `an`, `of`, `in`, `on`, `and`, `-`) for keyword fallback, inspects `a[href*="/movies/"]` suggestions, and navigates to the matched movie page.
+3. **Navigate (Book Tickets & Date):** Clicks `Book tickets` (selecting `2D` if a format modal appears). If the requested title is an unreleased/upcoming movie without showtimes, handles the `Interested` state or switches to a live showtime listing when Pune/theater is requested. Selects `Today` or `Tomorrow` date tab on the `/buytickets/` page.
+4. **Extract Data:** Scrapes theater rows (`.ReactVirtualized__Grid__innerScrollContainer > div`, with fallback to `a[href*="/cinemas/"]`) and available showtime pills (`AM`/`PM`), saving them to `playwright/runners/artifacts/extracted_theaters.json`.
+5. **Filter & Select Showtime:** Matches theater keywords (expanding `wakad` with PCMC/nearby multiplex keywords `millennium`, `phoenix`, `chinchwad`, `elpro`) and clicks the matching showtime pill (falling back to the first available pill if none match).
+6. **Seat Selection (Konva Canvas):** Sets the seat quantity range slider, clicks `Select Seats`, waits for `.konvajs-content`, inspects `window.Konva.stages[0].find('Rect')` for available seats (`stroke` `#1FAD3E` / `rgb(31, 173, 62)` and `fill` `#FFFFFF`), finds consecutive adjacent seats in the same row, moves the mouse smoothly, and clicks each seat. Clicks `Pay`, accepts Terms & Conditions (`Accept`) if shown, and clicks `Skip` on the Food & Beverage modal if shown.
+7. **Guest Checkout:** Fills `#deemed-email` / email input and `#deemed-mobile-number` / mobile input and clicks `Submit` / `Continue`.
+8. **Final Payment Page (Safe Halt):** Extracts visible payment options (`Pay by any UPI App`, `Debit/Credit Card`, `Mobile Wallets`, `Gift Voucher`, `Net Banking`, `Pay Later`, `Redeem Points`), total payable amount, and seat labels; saves `booking_summary.png` and `booking_summary.json`; and keeps Chrome open for `holdSeconds` seconds (default `600` in hub UI, `90` in standalone CLI, clamped to `60`–`1800` by the hub).
+
+### Parameters & CLI Flags
+
+| UI Field | API / Alias Keys | CLI Flag | Default (Hub / CLI) |
+| :--- | :--- | :--- | :--- |
+| City | `city` | `--city=` | `Pune` |
+| Movie Title | `movieQuery`, `movie`, `show` | `--show=` | `Namit Malhotra's Ramayana` |
+| Preferred Theater | `theater` | `--theater=` | `Wakad` |
+| Show Date | `date` | `--date=` | `Today` |
+| Max Ticket Price | `maxPrice` | `--maxPrice=` | `400` |
+| Number of Tickets | `ticketCount`, `seats` | `--seats=` | `2` |
+| Guest Email | `email` | `--email=` | `guest.booking@gmail.com` |
+| Guest Mobile | `mobile`, `phone` | `--mobile=` | `9820198201` |
+| Pay-on-page Window | `payWindowSeconds` | `--holdSeconds=` | `600` (Hub) / `90` (CLI) |
+| Headed Toggle | `headless` | `--headless` | `false` (`headedCheckbox` checked) |
+
+---
+
+## RedBus Live Pipeline (`playwright/runners/redbus.cjs`)
+
+Launches local Google Chrome (`channel: "chrome"`, `slowMo: 300` when headed, `1366x768` viewport, `--disable-blink-features=AutomationControlled`, `--start-maximized`) and injects a red glowing cursor follower with click ripples.
+
+### Step-by-Step Behavior
+1. **Launch:** Opens Google Chrome (falling back to bundled Chromium if `chrome` channel is unavailable).
+2. **Setup & Route Discovery:** Navigates to `https://www.redbus.in/bus-tickets/<from>-to-<to>` (falling back to `https://www.redbus.in/` on timeout) and clicks the `Tomorrow` pill when `--date=Tomorrow`.
+3. **Bus Selection:** Waits for bus listings and glides/clicks `View seats` on the primary bus to open the sleeper/seater deck.
+4. **Seat Selection:** Finds available berths (`span[aria-label*="availability available"]` / sleeper items not marked `Sold`) and clicks up to the requested berth count.
+5. **Boarding & Dropping Points:** Clicks `Select boarding & dropping points`, selects the matching `input[name^="bp_"]` boarding radio (default `Wageshwar` or first available) and matching `input[name^="dp_"]` dropping radio (default `Chhatrapati Square`, with popular Nagpur fallbacks or first available), and verifies the radio check state in DOM.
+6. **Passenger Details & Lowest-Fare Opt-Outs:** Clicks `Fill passenger details` (or `Passenger Info` tab), enters `+91` phone number and email address, expands `Passenger 1` (and `Passenger 2` if applicable) to fill Name, Age, and Gender, and explicitly opts out of paid add-ons (`"Don't add Free Cancellation"`, `"Don't add Trip Guarantee"`, `"Don't add Travel Insurance"`) before clicking `Proceed to pay`.
+7. **Payment Gateway Staging (Safe Halt):** Captures the live page URL and visible payable fare into `playwright/runners/artifacts/redbus_booking_summary.json` and keeps Chrome open for **90 seconds** in headed mode so you can review and complete payment manually.
+
+### Parameters & CLI Flags
+
+| UI Field | API / Alias Keys | CLI Flag | Default |
+| :--- | :--- | :--- | :--- |
+| From (Source) | `source`, `from` | `--from=` | `Pune` |
+| To (Destination) | `destination`, `to` | `--to=` | `Nagpur` |
+| Journey Date | `travelDate`, `date` | `--date=` | `Tomorrow` |
+| Passenger Name | `passengerName`, `name` | `--name=` | `Rahul Sharma` |
+| Age | `age` | `--age=` | `28` |
+| Gender | `gender` | `--gender=` | `Male` |
+| Email Address | `email` | `--email=` | `rahul.booking@gmail.com` |
+| Phone Number | `phone` | `--phone=` / `--mobile=` | `9820198201` |
+| Boarding Point *(runner/API)* | `boarding` | `--boarding=` | `Wageshwar` |
+| Dropping Point *(runner/API)* | `dropping` | `--dropping=` | `Chhatrapati Square` |
+| State *(runner/API)* | `state` | `--state=` | `Maharashtra` |
+| Seats *(runner/API)* | `seats` (string or `string[]`) | `--seats=` | `L1,L2` (CLI) / omitted unless passed (Hub) |
+| Headed Toggle | `headless` | `--headless` | `false` (`headedCheckbox` checked) |
+| Interactive Terminal *(CLI only)* | — | `--interactive` / `-i` | `false` |
+
+---
+
+## Generated Runtime Artifacts
+
+All outputs generated by the runners are stored in `playwright/runners/artifacts/` (automatically created and ignored by Git):
+
+| File | Producer | Contents |
+| :--- | :--- | :--- |
+| `booking_summary.json` | `bookmyshow.cjs` | Timestamp, city, movie, showtime, seats, payable total, payment options, guest contact, final URL, checkout status |
+| `booking_summary.png` | `bookmyshow.cjs` | Screenshot of the BookMyShow final payment page |
+| `extracted_theaters.json` | `bookmyshow.cjs` | Scraped list of theaters and showtime pills for the selected movie/date |
+| `error_state.png` | `bookmyshow.cjs` | Screenshot captured on unexpected runtime failure |
+| `redbus_booking_summary.json` | `redbus.cjs` | Session ID, timestamp, route, boarding/dropping points, seats, passenger details, extracted fare, final URL, status |
+
+---
+
+## Prerequisites & Setup
+
+- **Node.js** `>= 20`
+- **pnpm** (declared `packageManager`/workspace setup with `pnpm-workspace.yaml`)
+- **Google Chrome** installed on the machine
+- Playwright browser binaries (for running E2E tests): `pnpm exec playwright install chromium`
+
+Install dependencies from the repository root:
+
+```bash
+pnpm install
+```
+
+---
+
+## Running the Application & Direct CLI
+
+### Start the Automation Hub Web App
+```bash
+pnpm run dev:hub
+```
+Then open **[http://localhost:4000](http://localhost:4000)**.
+
+*(In `apps/automation-hub`, you can also run `pnpm --filter automation-hub start`.)*
+
+### Run Live Scripts Directly via CLI
+```bash
+# BookMyShow
+node playwright/runners/bookmyshow.cjs --city=Pune --show="Namit Malhotra's Ramayana" --theater=Wakad --date=Today --maxPrice=400 --seats=2 --holdSeconds=600
+
+# RedBus (non-interactive)
+node playwright/runners/redbus.cjs --from=Pune --to=Nagpur --date=Tomorrow --name="Rahul Sharma" --age=28 --gender=Male --phone=9820198201 --email=rahul.booking@gmail.com
+
+# RedBus (interactive terminal prompts)
+node playwright/runners/redbus.cjs --interactive
+```
+
+---
+
+## Testing & Code Quality
+
+| Command | Scope & Details |
+| :--- | :--- |
+| `pnpm typecheck` | Runs `tsc --noEmit` across workspace packages (`apps/automation-hub`) |
+| `pnpm build` | Runs `pnpm -r build` (type-checks `apps/automation-hub`) |
+| `pnpm lint` | Runs ESLint across TypeScript files and `apps/automation-hub/public/**/*.js` |
+| `pnpm test:unit` | Runs Vitest (`apps/automation-hub/run-dispatch.test.ts` and `apps/automation-hub/production-runner.test.ts`) |
+| `pnpm test:e2e` | Starts `pnpm run dev:hub` via `playwright.config.ts` and runs `tests/automation-hub.spec.ts` (UI rendering, tab switching, client-side validation, confirmation-cancel/clear logs, `/api/status`, `/api/run` 400 validation) |
+| `pnpm test` | Runs `pnpm test:unit && pnpm test:e2e` |
+| `pnpm format` | Formats repository files using `.prettierrc` |
+
+---
+
+## Troubleshooting & Operational Notes
+
+- **Port `4000` already in use (`EADDRINUSE`):** Another Automation Hub instance is already listening on port `4000`. Open `http://localhost:4000` directly, stop the existing Node process, or start with a custom `PORT` environment variable.
+- **Google Chrome not found:** Both runners default to `channel: "chrome"`. Ensure Google Chrome is installed; `redbus.cjs` falls back to Playwright's bundled Chromium if Chrome launch throws.
+- **Live Website Selectors & Anti-Bot Checks:** Because `bookmyshow.cjs` and `redbus.cjs` automate real production websites (`in.bookmyshow.com` and `redbus.in`), third-party DOM updates, sold-out shows/buses, or anti-bot/CAPTCHA challenges may require manual intervention in the headed Chrome window.
+- **Single Concurrent Run:** The Automation Hub allows one active booking run at a time (`409 Conflict` if another request arrives while running) to avoid conflicting browser sessions and artifact overwrites.

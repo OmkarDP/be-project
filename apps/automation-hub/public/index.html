@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Agentic Booking Automation Hub — Phase 1</title>
+  <title>Agentic Booking Automation Hub</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -17,7 +17,7 @@
         <div class="logo-badge">⚡</div>
         <div>
           <h1>Playwright Automation Hub</h1>
-          <p class="subtitle">Phase 1: Form-driven multi-platform browser automation</p>
+          <p class="subtitle">Live form-driven multi-platform browser automation</p>
         </div>
       </div>
       <div class="header-badges">
@@ -25,7 +25,7 @@
           <span class="status-dot"></span>
           <span id="statusText">Ready</span>
         </div>
-        <div class="phase-pill">Phase 1: Manual Trigger</div>
+        <div class="phase-pill">Production Runner</div>
       </div>
     </header>
 
@@ -42,14 +42,14 @@
             <span class="tab-icon">🎬</span>
             <div class="tab-content">
               <strong>BookMyShow</strong>
-              <span>Movies & Cinemas Mock (:3003)</span>
+              <span>Movies & Cinemas (in.bookmyshow.com)</span>
             </div>
           </button>
           <button type="button" class="tab-btn" id="tabRedBus" data-platform="redbus">
             <span class="tab-icon">🚌</span>
             <div class="tab-content">
               <strong>RedBus</strong>
-              <span>Bus Booking Mock (:3002)</span>
+              <span>Bus Booking (redbus.in)</span>
             </div>
           </button>
         </div>
@@ -62,25 +62,57 @@
         <!-- BookMyShow Form -->
         <form id="formBMS" class="booking-form active">
           <div class="form-group">
-            <label for="bmsCity">City</label>
+            <label for="bmsCity">City *</label>
             <div class="input-wrapper">
               <span class="input-icon">📍</span>
               <input type="text" id="bmsCity" name="city" value="Pune" placeholder="e.g. Pune, Mumbai, Bengaluru" required>
             </div>
-            <span class="helper-text">Supported: Pune, Mumbai, Bengaluru, Hyderabad, Delhi</span>
+            <span class="helper-text">Target BookMyShow city page (e.g. Pune, Mumbai, Bengaluru).</span>
           </div>
 
           <div class="form-group">
-            <label for="bmsMovie">Movie Title / Search Query</label>
+            <label for="bmsMovie">Movie Title / Search Query *</label>
             <div class="input-wrapper">
               <span class="input-icon">🔍</span>
-              <input type="text" id="bmsMovie" name="movieQuery" value="Neon" placeholder="e.g. Neon, Cosmic, Echoes" required>
+              <input type="text" id="bmsMovie" name="movieQuery" value="Namit Malhotra's Ramayana" placeholder="e.g. Namit Malhotra's Ramayana" required>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="bmsTheater">Preferred Theater *</label>
+            <div class="input-wrapper">
+              <span class="input-icon">🏛️</span>
+              <input type="text" id="bmsTheater" name="theater" value="Wakad" placeholder="e.g. Wakad, Aundh, Kothrud" required>
+            </div>
+            <span class="helper-text">Partial name match — the agent picks the first matching theater/auditorium.</span>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="bmsDate">Show Date *</label>
+              <div class="input-wrapper">
+                <span class="input-icon">📅</span>
+                <select id="bmsDate" name="date">
+                  <option value="Today" selected>Today</option>
+                  <option value="Tomorrow">Tomorrow</option>
+                  <option value="Day After">Day After</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="bmsMaxPrice">Max Ticket Price (₹) *</label>
+              <div class="input-wrapper">
+                <span class="input-icon">💰</span>
+                <input type="number" id="bmsMaxPrice" name="maxPrice" value="400" min="50" max="20000" step="10" required>
+              </div>
+              <span class="helper-text">Agent picks the cheapest showtime at or below this price.</span>
             </div>
           </div>
 
           <div class="form-row">
             <div class="form-group">
-              <label for="bmsTickets">Number of Tickets</label>
+              <label for="bmsTickets">Number of Tickets *</label>
               <div class="input-wrapper">
                 <span class="input-icon">🎟️</span>
                 <select id="bmsTickets" name="ticketCount">
@@ -93,8 +125,34 @@
             </div>
 
             <div class="form-group">
-              <label>Target Mock Port</label>
-              <div class="readonly-pill">http://localhost:3003</div>
+              <label for="bmsPayWindow">Pay-on-page Window *</label>
+              <div class="input-wrapper">
+                <span class="input-icon">⏳</span>
+                <select id="bmsPayWindow" name="payWindowSeconds">
+                  <option value="300">5 minutes</option>
+                  <option value="600" selected>10 minutes</option>
+                  <option value="900">15 minutes</option>
+                  <option value="1800">30 minutes</option>
+                </select>
+              </div>
+              <span class="helper-text">Chrome stays open on the real payment page this long for you to pay.</span>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="bmsEmail">Guest Email *</label>
+              <div class="input-wrapper">
+                <span class="input-icon">✉️</span>
+                <input type="email" id="bmsEmail" name="email" value="guest.booking@gmail.com" placeholder="name@domain.com" required>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="bmsMobile">Guest Mobile *</label>
+              <div class="input-wrapper">
+                <span class="input-icon">📞</span>
+                <input type="tel" id="bmsMobile" name="mobile" value="9820198201" placeholder="10 digit mobile" required>
+              </div>
             </div>
           </div>
         </form>
@@ -103,45 +161,48 @@
         <form id="formRedBus" class="booking-form">
           <div class="form-row">
             <div class="form-group">
-              <label for="rbSource">From (Source)</label>
+              <label for="rbSource">From (Source) *</label>
               <div class="input-wrapper">
                 <span class="input-icon">📍</span>
-                <input type="text" id="rbSource" name="source" value="Lucknow" placeholder="e.g. Lucknow" required>
+                <input type="text" id="rbSource" name="source" value="Pune" placeholder="e.g. Pune, Mumbai" required>
               </div>
             </div>
             <div class="form-group">
-              <label for="rbDestination">To (Destination)</label>
+              <label for="rbDestination">To (Destination) *</label>
               <div class="input-wrapper">
                 <span class="input-icon">🏁</span>
-                <input type="text" id="rbDestination" name="destination" value="Faizabad" placeholder="e.g. Faizabad" required>
+                <input type="text" id="rbDestination" name="destination" value="Nagpur" placeholder="e.g. Nagpur, Pune" required>
               </div>
             </div>
           </div>
 
           <div class="form-group">
-            <label for="rbDate">Journey Date</label>
+            <label for="rbDate">Journey Date *</label>
             <div class="input-wrapper">
               <span class="input-icon">📅</span>
-              <input type="date" id="rbDate" name="travelDate" value="2026-11-15" required>
+              <select id="rbDate" name="travelDate">
+                <option value="Tomorrow" selected>Tomorrow</option>
+                <option value="Today">Today</option>
+              </select>
             </div>
           </div>
 
           <div class="form-row">
             <div class="form-group" style="flex: 2;">
-              <label for="rbName">Passenger Name</label>
+              <label for="rbName">Passenger Name *</label>
               <div class="input-wrapper">
                 <span class="input-icon">👤</span>
-                <input type="text" id="rbName" name="passengerName" value="Playwright User" placeholder="Full Name" required>
+                <input type="text" id="rbName" name="passengerName" value="Rahul Sharma" placeholder="Full Name" required>
               </div>
             </div>
             <div class="form-group" style="flex: 1;">
-              <label for="rbAge">Age</label>
+              <label for="rbAge">Age *</label>
               <div class="input-wrapper">
                 <input type="number" id="rbAge" name="age" value="28" min="5" max="100" required>
               </div>
             </div>
             <div class="form-group" style="flex: 1;">
-              <label for="rbGender">Gender</label>
+              <label for="rbGender">Gender *</label>
               <select id="rbGender" name="gender">
                 <option value="Male" selected>Male</option>
                 <option value="Female">Female</option>
@@ -151,21 +212,27 @@
 
           <div class="form-row">
             <div class="form-group">
-              <label for="rbEmail">Email Address</label>
+              <label for="rbEmail">Email Address *</label>
               <div class="input-wrapper">
                 <span class="input-icon">✉️</span>
-                <input type="email" id="rbEmail" name="email" value="pw@example.com" placeholder="name@domain.com" required>
+                <input type="email" id="rbEmail" name="email" value="rahul.booking@gmail.com" placeholder="name@domain.com" required>
               </div>
             </div>
             <div class="form-group">
-              <label for="rbPhone">Phone Number</label>
+              <label for="rbPhone">Phone Number *</label>
               <div class="input-wrapper">
                 <span class="input-icon">📞</span>
-                <input type="tel" id="rbPhone" name="phone" value="9876543210" placeholder="10 digit mobile" required>
+                <input type="tel" id="rbPhone" name="phone" value="9820198201" placeholder="10 digit mobile" required>
               </div>
             </div>
           </div>
         </form>
+
+        <!-- Target Site -->
+        <div class="form-group" style="margin-top: 20px;">
+          <label>Target Site</label>
+          <div class="readonly-pill" id="targetPill">https://in.bookmyshow.com</div>
+        </div>
 
         <!-- Execution Options -->
         <div class="options-bar">
@@ -197,7 +264,7 @@
         <div class="terminal-body" id="terminalBody">
           <div class="log-line info">
             <span class="log-time">00:00:00</span>
-            <span class="log-msg">Ready to run automation. Fill inputs and hit Enter or click Execute.</span>
+            <span class="log-msg">Ready to run live automation. Fill inputs and hit Enter or click Execute.</span>
           </div>
         </div>
 
@@ -205,7 +272,7 @@
           <div class="phase2-banner">
             <span class="sparkle-icon">✨</span>
             <div>
-              <strong>Phase 2 Ready:</strong> NLP prompt listener & auto-intent classifier will plug directly into this execution pipeline.
+              <strong>Live Payment Safety:</strong> Automation pauses on the real payment page — complete verification and payment manually.
             </div>
           </div>
         </div>

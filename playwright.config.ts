@@ -8,6 +8,7 @@ export default defineConfig({
   workers: 1,
   reporter: [["list"]],
   use: {
+    baseURL: "http://localhost:4000",
     trace: "on-first-retry",
     screenshot: "only-on-failure",
   },
@@ -19,30 +20,10 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: "pnpm dev:irctc",
-      url: "http://localhost:3001/api/health",
+      command: "pnpm run dev:hub",
+      url: "http://localhost:4000/api/status",
       reuseExistingServer: true,
-      timeout: 180000,
-    },
-    {
-      // The RedBus mock is the cloned CRA app in apps/mock-redbus.
-      command: "npm --prefix apps/mock-redbus/front-end-redbus start",
-      url: "http://localhost:3002",
-      reuseExistingServer: true,
-      timeout: 180000,
-      env: {
-        PORT: "3002",
-        BROWSER: "none",
-        NODE_OPTIONS: "--openssl-legacy-provider",
-        SKIP_PREFLIGHT_CHECK: "true",
-        REACT_APP_BACKEND_URL: "http://localhost:3002",
-      },
-    },
-    {
-      command: "pnpm dev:bookmyshow",
-      url: "http://localhost:3003/api/health",
-      reuseExistingServer: true,
-      timeout: 180000,
+      timeout: 60000,
     },
   ],
 });

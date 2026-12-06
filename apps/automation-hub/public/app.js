@@ -1,9 +1,11 @@
 let currentPlatform = "bookmyshow";
 let isRunning = false;
 let socket = null;
+let reconnectTimer = null;
 
 const tabBMS = document.getElementById("tabBMS");
 const tabRedBus = document.getElementById("tabRedBus");
+const targetPill = document.getElementById("targetPill");
 const formBMS = document.getElementById("formBMS");
 const formRedBus = document.getElementById("formRedBus");
 const btnExecute = document.getElementById("btnExecute");
@@ -13,164 +15,328 @@ const statusPill = document.getElementById("statusPill");
 const statusText = document.getElementById("statusText");
 const headedCheckbox = document.getElementById("headedCheckbox");
 
-// Platform Switch
+const getValue = (id) => document.getElementById(id)?.value?.trim() ?? "";
+
+const getInt = (id) => {
+  const value = getValue(id);
+  return value === "" ? NaN : Number(value);
+};
+
+const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+const isValidIndianMobile = (mobile) => /^[6-9]\d{9}$/.test(mobile);
+
+// Platform switching
 tabBMS.addEventListener("click", () => setPlatform("bookmyshow"));
 tabRedBus.addEventListener("click", () => setPlatform("redbus"));
 
-function setPlatform(platform) {
-  if (isRunning) return;
-  currentPlatform = platform;
-  if (platform === "bookmyshow") {
-    tabBMS.classList.add("active");
-    tabRedBus.classList.remove("active");
-    formBMS.classList.add("active");
-    formRedBus.classList.remove("active");
-    appendLog(`Switched platform: BookMyShow (:3003)`, "info");
-  } else {
-    tabRedBus.classList.add("active");
-    tabBMS.classList.remove("active");
-    formRedBus.classList.add("active");
-    formBMS.classList.remove("active");
-    appendLog(`Switched platform: RedBus (:3002)`, "info");
-  }
+function updateTargetPill() {
+  const targets = {
+    bookmyshow: "https://in.bookmyshow.com",
+    redbus: "https://www.redbus.in",
+  };
+
+  targetPill.textContent = targets[currentPlatform];
 }
 
-// Logs helper
+function setPlatform(platform) {
+  if (isRunning) return;
+
+  currentPlatform = platform;
+
+  const isBMS = platform === "bookmyshow";
+
+  tabBMS.classList.toggle("active", isBMS);
+  tabRedBus.classList.toggle("active", !isBMS);
+
+  formBMS.classList.toggle("active", isBMS);
+  formRedBus.classList.toggle("active", !isBMS);
+
+  updateTargetPill();
+
+  appendLog(`Switched platform: ${isBMS ? "BookMyShow" : "RedBus"}`, "info");
+}
+
+// Logging
 function appendLog(message, level = "info", timestamp = null) {
-  const time = timestamp || new Date().toLocaleTimeString();
   const line = document.createElement("div");
   line.className = `log-line ${level}`;
-  line.innerHTML = `
-    <span class="log-time">${time}</span>
-    <span class="log-msg">${escapeHtml(message)}</span>
-  `;
+
+  const time = document.createElement("span");
+  time.className = "log-time";
+  time.textContent = timestamp || new Date().toLocaleTimeString();
+
+  const text = document.createElement("span");
+  text.className = "log-msg";
+  text.textContent = String(message);
+
+  line.append(time, text);
   terminalBody.appendChild(line);
   terminalBody.scrollTop = terminalBody.scrollHeight;
 }
 
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
 btnClearLogs.addEventListener("click", () => {
-  terminalBody.innerHTML = "";
-  appendLog("Console logs cleared.", "info");
+  terminalBody.replaceChildren();
+  appendLog("Console logs cleared.");
 });
 
-// WebSocket Setup
+// WebSocket
 function initWebSocket() {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = `${protocol}//${window.location.host}/ws`;
+  if (
+    socket &&
+    (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)
+  ) {
+    return;
+  }
 
-  socket = new WebSocket(wsUrl);
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+
+  socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
 
   socket.onopen = () => {
-    appendLog("WebSocket connection established.", "info");
+    appendLog("WebSocket connection established.");
   };
 
   socket.onmessage = (event) => {
     try {
-      const data = JSON.parse(event.data);
-      handleSocketMessage(data);
-    } catch (e) {
-      console.error("Failed to parse websocket message", e);
+      handleSocketMessage(JSON.parse(event.data));
+    } catch (error) {
+      console.error("Invalid WebSocket message:", error);
+      appendLog("Received an invalid WebSocket message.", "error");
     }
   };
 
+  socket.onerror = () => {
+    appendLog("WebSocket connection error.", "error");
+  };
+
   socket.onclose = () => {
-    setTimeout(initWebSocket, 2000);
+    socket = null;
+    clearTimeout(reconnectTimer);
+
+    reconnectTimer = setTimeout(initWebSocket, 2000);
   };
 }
 
 function handleSocketMessage(data) {
-  if (data.type === "connected") {
-    // initial hello
-  } else if (data.type === "start") {
-    setRunningState(true);
-    appendLog(data.message, "info", data.timestamp);
-  } else if (data.type === "log") {
-    appendLog(data.text, data.level, data.timestamp);
-  } else if (data.type === "finish") {
-    setRunningState(false);
-    if (data.status === "success") {
-      appendLog(data.result?.message || "Automation completed successfully!", "success", data.timestamp);
-    } else {
-      appendLog(`Automation failed: ${data.error}`, "error", data.timestamp);
-    }
+  switch (data.type) {
+    case "connected":
+      break;
+
+    case "start":
+      setRunningState(true);
+      appendLog(data.message || "Automation started.", "info", data.timestamp);
+      break;
+
+    case "log":
+      appendLog(data.text || "", data.level || "info", data.timestamp);
+      break;
+
+    case "finish":
+      setRunningState(false);
+
+      if (data.status === "success") {
+        appendLog(
+          data.result?.message || "Automation completed successfully.",
+          "success",
+          data.timestamp,
+        );
+      } else {
+        appendLog(`Automation failed: ${data.error || "Unknown error"}`, "error", data.timestamp);
+      }
+      break;
+
+    default:
+      console.warn("Unknown WebSocket event:", data.type);
   }
 }
 
 function setRunningState(running) {
   isRunning = running;
-  if (running) {
-    statusPill.classList.add("running");
-    statusText.textContent = "Running Automation...";
-    btnExecute.disabled = true;
-    btnExecute.querySelector(".btn-text").textContent = "Executing Playwright...";
-  } else {
-    statusPill.classList.remove("running");
-    statusText.textContent = "Ready";
-    btnExecute.disabled = false;
-    btnExecute.querySelector(".btn-text").textContent = "Execute Playwright Automation";
+
+  statusPill.classList.toggle("running", running);
+  statusText.textContent = running ? "Running Automation..." : "Ready";
+
+  btnExecute.disabled = running;
+
+  const buttonText = btnExecute.querySelector(".btn-text");
+  if (buttonText) {
+    buttonText.textContent = running ? "Executing Playwright..." : "Execute Playwright Automation";
   }
+
+  // Prevent switching platforms while a job is running.
+  tabBMS.disabled = running;
+  tabRedBus.disabled = running;
 }
 
-// Execution trigger
+// Build and validate the request
+function buildParams() {
+  const errors = [];
+  let params = { headless: !headedCheckbox.checked };
+
+  if (currentPlatform === "bookmyshow") {
+    params = {
+      ...params,
+      city: getValue("bmsCity"),
+      movieQuery: getValue("bmsMovie"),
+      theater: getValue("bmsTheater"),
+      date: getValue("bmsDate"),
+      maxPrice: getInt("bmsMaxPrice"),
+      ticketCount: getInt("bmsTickets"),
+      email: getValue("bmsEmail"),
+      mobile: getValue("bmsMobile"),
+      payWindowSeconds: getInt("bmsPayWindow"),
+    };
+
+    if (!params.city) errors.push("City is required.");
+    if (!params.movieQuery) errors.push("Movie title is required.");
+    if (!params.theater) errors.push("Preferred theater is required.");
+    if (!params.date) errors.push("Show date is required.");
+
+    if (
+      !Number.isInteger(params.ticketCount) ||
+      params.ticketCount < 1 ||
+      params.ticketCount > 20
+    ) {
+      errors.push("Ticket count must be between 1 and 20.");
+    }
+
+    if (!Number.isFinite(params.maxPrice) || params.maxPrice < 50) {
+      errors.push("Maximum ticket price must be at least ₹50.");
+    }
+
+    if (!isValidEmail(params.email)) {
+      errors.push("Enter a valid email address.");
+    }
+
+    if (!isValidIndianMobile(params.mobile)) {
+      errors.push("Enter a valid 10-digit Indian mobile number.");
+    }
+
+    if (
+      !Number.isInteger(params.payWindowSeconds) ||
+      params.payWindowSeconds < 60 ||
+      params.payWindowSeconds > 1800
+    ) {
+      errors.push("Payment window must be between 60 and 1800 seconds.");
+    }
+  } else {
+    params = {
+      ...params,
+      source: getValue("rbSource"),
+      destination: getValue("rbDestination"),
+      travelDate: getValue("rbDate"),
+      passengerName: getValue("rbName"),
+      age: getInt("rbAge"),
+      gender: getValue("rbGender"),
+      email: getValue("rbEmail"),
+      phone: getValue("rbPhone"),
+    };
+
+    if (!params.source) errors.push("Source city is required.");
+    if (!params.destination) errors.push("Destination city is required.");
+
+    if (
+      params.source &&
+      params.destination &&
+      params.source.toLowerCase() === params.destination.toLowerCase()
+    ) {
+      errors.push("Source and destination must be different.");
+    }
+
+    if (!params.travelDate) errors.push("Travel date is required.");
+    if (!params.passengerName) errors.push("Passenger name is required.");
+
+    if (!Number.isInteger(params.age) || params.age < 1 || params.age > 120) {
+      errors.push("Enter a valid passenger age.");
+    }
+
+    if (!params.gender) errors.push("Select passenger gender.");
+    if (!isValidEmail(params.email)) errors.push("Enter a valid email address.");
+
+    if (!isValidIndianMobile(params.phone)) {
+      errors.push("Enter a valid 10-digit Indian mobile number.");
+    }
+  }
+
+  return { params, errors };
+}
+
+// Execute automation
 async function triggerAutomation() {
   if (isRunning) return;
 
-  const isHeaded = headedCheckbox.checked;
-  let params = { headless: !isHeaded };
+  const { params, errors } = buildParams();
 
-  if (currentPlatform === "bookmyshow") {
-    params.city = document.getElementById("bmsCity").value.trim();
-    params.movieQuery = document.getElementById("bmsMovie").value.trim();
-    params.ticketCount = parseInt(document.getElementById("bmsTickets").value, 10);
-  } else if (currentPlatform === "redbus") {
-    params.source = document.getElementById("rbSource").value.trim();
-    params.destination = document.getElementById("rbDestination").value.trim();
-    params.travelDate = document.getElementById("rbDate").value;
-    params.passengerName = document.getElementById("rbName").value.trim();
-    params.age = parseInt(document.getElementById("rbAge").value, 10);
-    params.gender = document.getElementById("rbGender").value;
-    params.email = document.getElementById("rbEmail").value.trim();
-    params.phone = document.getElementById("rbPhone").value.trim();
+  if (errors.length) {
+    errors.forEach((error) => appendLog(error, "error"));
+    return;
   }
 
-  appendLog(`Submitting request to trigger ${currentPlatform.toUpperCase()}...`, "info");
+  const confirmed = window.confirm(
+    `Run live automation for ${currentPlatform.toUpperCase()}?\n\n` +
+      "This interacts with the real booking website. Review the details, " +
+      "complete any required verification yourself, and confirm payment manually.",
+  );
+
+  if (!confirmed) {
+    appendLog("Automation request cancelled by user.");
+    return;
+  }
+
+  appendLog(`Submitting ${currentPlatform.toUpperCase()} automation request.`, "info");
 
   try {
-    const res = await fetch("/api/run", {
+    // Avoid duplicate requests while waiting for the server response.
+    setRunningState(true);
+
+    const response = await fetch("/api/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ platform: currentPlatform, params }),
+      body: JSON.stringify({
+        platform: currentPlatform,
+        params,
+      }),
     });
 
-    if (!res.ok) {
-      const err = await res.json();
-      appendLog(`Error: ${err.error || "Failed to trigger automation"}`, "error");
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      throw new Error(result.error || `Request failed with HTTP ${response.status}`);
     }
-  } catch (err) {
-    appendLog(`Network error: ${err.message}`, "error");
+
+    appendLog(result.message || "Automation request accepted by the server.", "success");
+
+    if (result.status === "completed" || result.status === "failed") {
+      setRunningState(false);
+    }
+  } catch (error) {
+    appendLog(`Request error: ${error.message}`, "error");
     setRunningState(false);
   }
 }
 
 btnExecute.addEventListener("click", triggerAutomation);
 
-// Listen to Enter key anywhere inside the active form inputs
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
-    const activeEl = document.activeElement;
-    if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "SELECT")) {
-      e.preventDefault();
-      triggerAutomation();
-    }
+// Enter submits only when an input/select is focused inside the active form.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing) {
+    return;
+  }
+
+  const activeElement = document.activeElement;
+  const activeForm = currentPlatform === "bookmyshow" ? formBMS : formRedBus;
+
+  if (
+    activeElement &&
+    activeForm.contains(activeElement) &&
+    ["INPUT", "SELECT"].includes(activeElement.tagName)
+  ) {
+    event.preventDefault();
+    triggerAutomation();
   }
 });
 
 // Initialize
+updateTargetPill();
 initWebSocket();
